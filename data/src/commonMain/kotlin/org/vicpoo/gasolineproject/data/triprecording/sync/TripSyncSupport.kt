@@ -1,9 +1,11 @@
 package org.vicpoo.gasolineproject.data.triprecording.sync
 
 import kotlin.math.abs
+import kotlinx.datetime.TimeZone
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.vicpoo.gasolineproject.domain.common.AppDates
 import org.vicpoo.gasolineproject.domain.common.AppError
 import org.vicpoo.gasolineproject.domain.common.AppResult
 import org.vicpoo.gasolineproject.domain.common.httpCode
@@ -117,17 +119,20 @@ internal object ServerTripMatch {
         startedAt: String,
         serverEmployeeId: String?,
         serverStartedAt: String?,
+        zone: TimeZone = TimeZone.currentSystemDefault(),
     ): Boolean {
         if (serverEmployeeId == null || !serverEmployeeId.equals(employeeId, ignoreCase = true)) return false
-        val local = wallClockSeconds(startedAt) ?: return false
-        val server = serverStartedAt?.let(::wallClockSeconds) ?: return false
+        // H-09: la API manda la hora en UTC ("...Z") y el teléfono con su offset ("...-06:00"): las dos se
+        // pasan a la hora local del teléfono antes de comparar. Sin zona (API anterior) quedan igual.
+        val local = AppDates.local(startedAt, zone)?.let(::wallClockSeconds) ?: return false
+        val server = AppDates.local(serverStartedAt, zone)?.let(::wallClockSeconds) ?: return false
         return abs(local - server) <= TOLERANCE_SECONDS
     }
 
     /**
-     * Segundos de la fecha y hora "de pared", sin la zona: "2026-11-04T17:40:00-06:00" (teléfono) y
-     * "2026-11-04T17:40:00" o "2026-11-04T17:40:00.123" (API) dan lo mismo. La API (TZ en el contenedor)
-     * y los teléfonos trabajan en America/Mexico_City. null si el texto no tiene ese formato.
+     * Segundos de la fecha y hora "de pared", sin la zona: "2026-11-04T17:40:00-06:00" y
+     * "2026-11-04T17:40:00" o "2026-11-04T17:40:00.123" dan lo mismo. [isSameTrip] primero pasa las dos
+     * fechas a la hora local del teléfono (AppDates.local). null si el texto no tiene ese formato.
      */
     fun wallClockSeconds(iso: String): Long? {
         if (iso.length < 19 || iso[4] != '-' || iso[7] != '-' || iso[10] != 'T' || iso[13] != ':' || iso[16] != ':') return null

@@ -1,5 +1,6 @@
 package org.vicpoo.gasolineproject.ui.reservations.list
 
+import org.vicpoo.gasolineproject.domain.common.AppDates
 import org.vicpoo.gasolineproject.domain.reservations.ReservationRequest
 import org.vicpoo.gasolineproject.domain.reservations.ReservationStatus
 
@@ -37,9 +38,10 @@ object MyReservationsGrouping {
     fun group(requests: List<ReservationRequest>, filter: MyReservationsFilter): List<ReservationMonthGroup> =
         requests
             .filter(filter::matches)
-            .sortedByDescending { it.requestedAt.orEmpty() }
+            // H-09: la API manda UTC ("...Z"); se ordena y agrupa por el mes en la hora del teléfono
+            .sortedByDescending { AppDates.sortKey(it.requestedAt) }
             .groupBy { request ->
-                YEAR_MONTH.find(request.requestedAt.orEmpty())?.value ?: NO_DATE
+                YEAR_MONTH.find(AppDates.sortKey(request.requestedAt))?.value ?: NO_DATE
             }
             .map { (key, items) ->
                 val match = YEAR_MONTH.find(key)

@@ -15,6 +15,7 @@ import org.jetbrains.compose.resources.stringResource
 import org.vicpoo.gasolineproject.ui.common.components.AppCard
 import org.vicpoo.gasolineproject.ui.common.components.UserAvatar
 import org.vicpoo.gasolineproject.ui.common.theme.AppTheme
+import org.vicpoo.gasolineproject.domain.common.AppDates
 import org.vicpoo.gasolineproject.domain.reservations.ReservationRequest
 import org.vicpoo.gasolineproject.domain.reservations.ReservationStatus
 import org.vicpoo.gasolineproject.ui.resources.Res
@@ -64,16 +65,16 @@ private fun RequesterHeader(request: ReservationRequest) {
 @Composable
 fun StatusBadge(status: ReservationStatus) = StatusDotBadge(status)
 
-/** "2026-09-24T10:32:15" -> "24/09/2026". */
+/** "2026-09-24T10:32:15" -> "24/09/2026". Con zona ("...Z") se muestra en la hora del teléfono (H-09). */
 fun formatDate(iso: String?): String? {
-    val match = iso?.let { Regex("""^(\d{4})-(\d{2})-(\d{2})""").find(it) } ?: return null
+    val match = AppDates.local(iso)?.let { Regex("""^(\d{4})-(\d{2})-(\d{2})""").find(it) } ?: return null
     val (year, month, day) = match.destructured
     return "$day/$month/$year"
 }
 
-/** "2026-09-24T10:32:15" -> "24/09/2026 10:32". */
+/** "2026-09-24T10:32:15" -> "24/09/2026 10:32". Con zona ("...Z") se muestra en la hora del teléfono (H-09). */
 fun formatDateTime(iso: String?): String? {
-    val match = iso?.let { Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})""").find(it) } ?: return null
+    val match = AppDates.local(iso)?.let { Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})""").find(it) } ?: return null
     val (year, month, day, hour, minute) = match.destructured
     return "$day/$month/$year $hour:$minute"
 }

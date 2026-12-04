@@ -26,6 +26,7 @@ import org.jetbrains.compose.resources.stringResource
 import org.vicpoo.gasolineproject.ui.common.components.AppCard
 import org.vicpoo.gasolineproject.ui.common.icons.AppIcons
 import org.vicpoo.gasolineproject.ui.common.theme.AppTheme
+import org.vicpoo.gasolineproject.domain.common.AppDates
 import org.vicpoo.gasolineproject.domain.triprecording.AssignedVehicle
 import org.vicpoo.gasolineproject.domain.files.LocalImage
 import org.vicpoo.gasolineproject.domain.triprecording.CostCenter
@@ -124,9 +125,9 @@ object TripFormat {
         return "$whole.$fraction"
     }
 
-    /** "2026-09-24T10:32:15" -> "24/09" */
+    /** "2026-09-24T10:32:15" -> "24/09". Con zona ("...Z") se toma el día en la hora del teléfono (H-09). */
     fun dayMonth(iso: String?): String {
-        val match = iso?.let { Regex("""^\d{4}-(\d{2})-(\d{2})""").find(it) } ?: return "—"
+        val match = AppDates.local(iso)?.let { Regex("""^\d{4}-(\d{2})-(\d{2})""").find(it) } ?: return "—"
         val (month, day) = match.destructured
         return "$day/$month"
     }

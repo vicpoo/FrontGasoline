@@ -131,6 +131,8 @@ fun createHttpClient(
         url(baseUrl)
         // La API guarda el origen en la auditoría (movil | web)
         headers.append(ApiConfig.ORIGIN_HEADER, ApiConfig.ORIGIN_MOBILE)
+        // H-09: fechas en UTC con "Z"
+        headers.append(ApiConfig.DATE_FORMAT_HEADER, ApiConfig.DATE_FORMAT_UTC)
     }
 }
 
@@ -148,5 +150,6 @@ fun createSessionHttpClient(engine: HttpClientEngine, baseUrl: String, json: Jso
     defaultRequest {
         url(baseUrl)
         headers.append(ApiConfig.ORIGIN_HEADER, ApiConfig.ORIGIN_MOBILE)
+        headers.append(ApiConfig.DATE_FORMAT_HEADER, ApiConfig.DATE_FORMAT_UTC)
     }
 }

@@ -23,6 +23,13 @@ object ApiConfig {
     const val UPLOAD_SOCKET_TIMEOUT_MS = 45_000L
     const val ORIGIN_HEADER = "X-Origen"
     const val ORIGIN_MOBILE = "movil"
+
+    /**
+     * H-09: la API manda las fechas en UTC con "Z" solo si se lo pide este encabezado (sin él, hora de México
+     * sin zona, para versiones anteriores de la app). La app las muestra en la hora del teléfono (AppDates).
+     */
+    const val DATE_FORMAT_HEADER = "X-Formato-Fecha"
+    const val DATE_FORMAT_UTC = "utc"
 }
 
 /** Rutas de APIGasoline (relativas a la URL base). */

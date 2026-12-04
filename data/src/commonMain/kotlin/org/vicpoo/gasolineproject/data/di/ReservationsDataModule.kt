@@ -20,6 +20,7 @@ import org.vicpoo.gasolineproject.data.reservations.remote.KtorReservationApi
 import org.vicpoo.gasolineproject.data.reservations.remote.ReservationApi
 import org.vicpoo.gasolineproject.data.reservations.sync.ReservationOutboxSyncer
 import org.vicpoo.gasolineproject.domain.reservations.AssignmentsRepository
+import org.vicpoo.gasolineproject.domain.common.AppDates
 import org.vicpoo.gasolineproject.domain.reservations.ReservationRepository
 import org.vicpoo.gasolineproject.domain.session.LogoutListener
 import org.vicpoo.gasolineproject.domain.sync.PendingSyncTask
@@ -85,5 +86,5 @@ private fun Scope.reservationList(name: String) = LocalPagedList(
     serializer = ReservationRequestEntity.serializer(),
     json = get(),
     idOf = { it.id },
-    sortKeyOf = { it.requestedAt.orEmpty() },
+    sortKeyOf = { AppDates.sortKey(it.requestedAt) }, // H-09: mismo orden con fechas "Z" y sin zona
 )

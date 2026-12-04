@@ -1,5 +1,6 @@
 package org.vicpoo.gasolineproject.data.triprecording.sync
 
+import kotlinx.datetime.TimeZone
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -8,6 +9,7 @@ import kotlin.test.assertTrue
 
 /** Reconocer el viaje del teléfono en el 409 VIAJE_EN_CURSO (operador + hora de inicio ±2 min). */
 class ServerTripMatchTest {
+    private val mexico = TimeZone.of("America/Mexico_City")
 
     @Test
     fun mismaHoraConYSinZona_daLoMismo() {
@@ -37,14 +39,21 @@ class ServerTripMatchTest {
 
     @Test
     fun mismoOperadorDentroDeLaTolerancia_esElMismoViaje() {
-        assertTrue(ServerTripMatch.isSameTrip("EMP-1", "2026-11-04T17:40:00-06:00", "emp-1", "2026-11-04T17:41:59"))
+        assertTrue(ServerTripMatch.isSameTrip("EMP-1", "2026-11-04T17:40:00-06:00", "emp-1", "2026-11-04T17:41:59", mexico))
+    }
+
+    @Test
+    fun laApiEnUtc_reconoceElViajeDelTelefono() {
+        // H-09: 17:40 en México son las 23:40 UTC
+        assertTrue(ServerTripMatch.isSameTrip("emp-1", "2026-11-04T17:40:00-06:00", "emp-1", "2026-11-04T23:41:00Z", mexico))
+        assertFalse(ServerTripMatch.isSameTrip("emp-1", "2026-11-04T17:40:00-06:00", "emp-1", "2026-11-04T17:40:00Z", mexico))
     }
 
     @Test
     fun fueraDeLaTolerancia_oOtroOperador_noEsElMismo() {
-        assertFalse(ServerTripMatch.isSameTrip("emp-1", "2026-11-04T17:40:00-06:00", "emp-1", "2026-11-04T17:42:01"))
-        assertFalse(ServerTripMatch.isSameTrip("emp-1", "2026-11-04T17:40:00-06:00", "emp-2", "2026-11-04T17:40:00"))
-        assertFalse(ServerTripMatch.isSameTrip("emp-1", "2026-11-04T17:40:00-06:00", null, "2026-11-04T17:40:00"))
+        assertFalse(ServerTripMatch.isSameTrip("emp-1", "2026-11-04T17:40:00-06:00", "emp-1", "2026-11-04T17:42:01", mexico))
+        assertFalse(ServerTripMatch.isSameTrip("emp-1", "2026-11-04T17:40:00-06:00", "emp-2", "2026-11-04T17:40:00", mexico))
+        assertFalse(ServerTripMatch.isSameTrip("emp-1", "2026-11-04T17:40:00-06:00", null, "2026-11-04T17:40:00", mexico))
     }
 
     @Test
