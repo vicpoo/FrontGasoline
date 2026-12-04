@@ -1,0 +1,89 @@
+# ============================================================
+#  CI de GasolineProject (FR-25)
+#  Corre en cada pull request y push a main:
+#    1. Pruebas JVM de cada módulo (domain, data, platform, ui, shared con ArchitectureTest y KoinGraphTest).
+#    2. Revisa que las migraciones de la base local lleguen al esquema actual (SQLDelight).
+#    3. Arma el APK de debug.
+#  Es el mismo comando que pide docs/PRUEBAS.md antes de cada commit. iOS no se compila aquí
+#  (necesita macOS); las pruebas de platform que requieren un celular (androidDeviceTest) tampoco.
+# ============================================================
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Un push nuevo al mismo PR o rama cancela la corrida anterior
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    name: Pruebas y APK de debug
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Código
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: JDK 17 (AGP 8.13)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle (con caché)
+        uses: gradle/actions/setup-gradle@v4
+
+      # google-services.json no se versiona (tiene la llave de Firebase). El plugin de Google Services
+      # lo exige para compilar, así que el CI usa uno falso con el mismo paquete. El APK que sale de aquí
+      # no recibe notificaciones push: solo sirve para comprobar que compila.
+      - name: google-services.json de prueba
+        run: |
+          cat > androidApp/google-services.json <<'JSON'
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "gasoline-ci",
+              "storage_bucket": "gasoline-ci.firebasestorage.app"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000",
+                  "android_client_info": { "package_name": "org.vicpoo.gasolineproject" }
+                },
+                "api_key": [ { "current_key": "AIzaSyCI-NO-ES-UNA-LLAVE-REAL-000000000" } ]
+              }
+            ],
+            "configuration_version": "1"
+          }
+          JSON
+
+      - name: Pruebas, migraciones y APK
+        run: >
+          ./gradlew
+          :database:verifyCommonMainAppDatabaseMigration
+          :domain:testAndroidHostTest
+          :data:testAndroidHostTest
+          :platform:testAndroidHostTest
+          :ui:testAndroidHostTest
+          :shared:testAndroidHostTest
+          :androidApp:assembleDebug
+          --continue
+
+      - name: Reportes de pruebas
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: reportes-pruebas
+          path: "*/build/reports/tests/"
+          retention-days: 7
