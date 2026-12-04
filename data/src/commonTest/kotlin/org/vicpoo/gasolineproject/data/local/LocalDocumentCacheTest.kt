@@ -8,6 +8,7 @@ import org.vicpoo.gasolineproject.testing.testJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 /** Caché guardado en la base local; trae una sola vez el archivo JSON de la versión anterior. */
 class LocalDocumentCacheTest {
@@ -83,5 +84,46 @@ class LocalDocumentCacheTest {
         cache.clear()
 
         assertFalse(storage.fileSystem.exists(dir / "notas.json.tmp"))
+    }
+
+    // ---------- FR-06: un documento que ya no se puede leer no se pisa ----------
+
+    /** Escribe el texto tal cual en la base (como lo dejaría otra versión de la app). */
+    private suspend fun writeRaw(name: String, text: String) = storage.database.use { cacheDocumentQueries.put(name, text) }
+
+    private suspend fun readRaw(name: String): String? = storage.database.use { cacheDocumentQueries.get(name).executeAsOneOrNull() }
+
+    @Test
+    fun documentoIlegible_seGuardaAparte_yElSiguienteGuardadoNoLoPierde() = runTest {
+        writeRaw("notas", "{formato de otra versión}")
+
+        val cache = newCache()
+        assertEquals("", cache.current())
+        cache.save("nuevo")
+
+        assertEquals("{formato de otra versión}", readRaw("notas.danado.1"))
+        assertEquals("nuevo", newCache().current())
+    }
+
+    @Test
+    fun dosDocumentosIlegibles_ocupanDosCopias() = runTest {
+        writeRaw("notas", "{primero}")
+        newCache().current()
+        writeRaw("notas", "{segundo}")
+        newCache().current()
+
+        assertEquals("{primero}", readRaw("notas.danado.1"))
+        assertEquals("{segundo}", readRaw("notas.danado.2"))
+    }
+
+    @Test
+    fun cerrarSesion_borraTambienLasCopiasDanadas() = runTest {
+        writeRaw("notas", "{ilegible}")
+        val cache = newCache()
+        cache.current()
+
+        cache.clear()
+
+        assertNull(readRaw("notas.danado.1"))
     }
 }

@@ -3,7 +3,9 @@ package org.vicpoo.gasolineproject.platform.session
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.security.KeyStore
@@ -11,9 +13,12 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.vicpoo.gasolineproject.domain.common.AppLog
 import org.vicpoo.gasolineproject.domain.common.KeyValueStore
 import org.vicpoo.gasolineproject.domain.session.AuthTokens
 import org.vicpoo.gasolineproject.domain.session.TokenStore
+import org.vicpoo.gasolineproject.domain.session.TokenStoreUnavailableException
+import org.vicpoo.gasolineproject.platform.security.KeystoreErrors
 
 /**
  * Android: los tokens se cifran con AES-256-GCM usando una llave que vive en el Android Keystore
@@ -23,25 +28,44 @@ import org.vicpoo.gasolineproject.domain.session.TokenStore
  * al actualizar la app la sesión sigue abierta.
  *
  * No se usa EncryptedSharedPreferences (androidx.security-crypto está deprecado).
- * Si el respaldo de Android restaura el DataStore en otro teléfono, la llave no viaja con él:
- * el descifrado falla, se borra el dato y la app pide iniciar sesión (comportamiento correcto).
+ *
+ * Al leer se distingue por qué no se pudo descifrar (FR-07, ver [KeystoreErrors]):
+ * - Perdidos para siempre (respaldo restaurado en otro teléfono, llave invalidada, dato dañado): se borran,
+ *   se avisa con [onTokensLost] para cerrar la sesión local (la app regresa al login y conserva los datos
+ *   del teléfono) y se regresa null. Antes la sesión se quedaba abierta sin tokens ("zombi").
+ * - Error temporal del Keystore: se reintenta [READ_ATTEMPTS] veces; si sigue, se lanza
+ *   [TokenStoreUnavailableException] SIN borrar nada (antes se borraban los tokens por un fallo pasajero).
  */
 class KeystoreTokenStore(
     private val store: KeyValueStore,
     private val json: Json,
+    /** Los tokens se perdieron para siempre: cierra la sesión local (no borra los datos del teléfono). */
+    private val onTokensLost: suspend () -> Unit = {},
 ) : TokenStore {
 
     private val encryptedKey = "auth_tokens_enc"
 
     override suspend fun read(): AuthTokens? = withContext(Dispatchers.IO) {
         val encoded = store.get(encryptedKey) ?: return@withContext null
-        val tokens = runCatching {
-            json.decodeFromString(AuthTokens.serializer(), decrypt(encoded))
-        }.getOrNull()
-
-        // Llave perdida o dato dañado: no sirve, se borra
-        if (tokens == null) store.remove(encryptedKey)
-        tokens
+        var lastError: Exception? = null
+        for (attempt in 0 until READ_ATTEMPTS) {
+            if (attempt > 0) delay(RETRY_DELAY_MS * attempt)
+            try {
+                return@withContext json.decodeFromString(AuthTokens.serializer(), decrypt(encoded))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (KeystoreErrors.isPermanent(e)) {
+                    AppLog.e(LOG_TAG, "Los tokens de la sesión ya no se pueden descifrar; se pide iniciar sesión", e)
+                    store.remove(encryptedKey)
+                    onTokensLost()
+                    return@withContext null
+                }
+                lastError = e
+            }
+        }
+        AppLog.w(LOG_TAG, "El Keystore no respondió al leer los tokens; se conservan y se reintenta después", lastError)
+        throw TokenStoreUnavailableException(lastError)
     }
 
     override suspend fun write(tokens: AuthTokens) = withContext(Dispatchers.IO) {
@@ -69,7 +93,12 @@ class KeystoreTokenStore(
         return cipher.doFinal(data, IV_SIZE, data.size - IV_SIZE).decodeToString()
     }
 
-    private fun secretKey(): SecretKey {
+    /**
+     * La llave del Keystore (la crea la primera vez). Con candado: una lectura y una escritura al mismo
+     * tiempo en una instalación sin llave podían crear dos llaves y dejar los tokens cifrados con la que se
+     * reemplazó (FR-07).
+     */
+    private fun secretKey(): SecretKey = synchronized(KEY_LOCK) {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
 
@@ -81,15 +110,19 @@ class KeystoreTokenStore(
                 .setKeySize(KEY_SIZE_BITS)
                 .build(),
         )
-        return generator.generateKey()
+        generator.generateKey()
     }
 
     private companion object {
+        const val LOG_TAG = "Sesion"
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val KEY_ALIAS = "gasoline_auth_tokens_v1"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val KEY_SIZE_BITS = 256
         const val IV_SIZE = 12
         const val TAG_SIZE_BITS = 128
+        const val READ_ATTEMPTS = 3
+        const val RETRY_DELAY_MS = 150L
+        val KEY_LOCK = Any()
     }
 }

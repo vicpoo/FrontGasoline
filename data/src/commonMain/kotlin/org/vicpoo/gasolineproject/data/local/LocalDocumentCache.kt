@@ -24,6 +24,11 @@ import org.vicpoo.gasolineproject.domain.files.AppDirectories
  *
  * Fase 6F: antes cada caché era un archivo cache/[fileName] sin cifrar. La primera vez que se lee,
  * si ese archivo existe, su contenido se pasa a la base y el archivo se borra (ver [importLegacyFile]).
+ *
+ * FR-06: si el documento guardado no se puede leer (una versión nueva de la app que agregó un campo
+ * obligatorio, un valor de enum desconocido, volver a una versión anterior...), NO se pisa: se guarda aparte
+ * como "<nombre>.danado.<n>" antes de seguir con el documento vacío, para poder recuperarlo después.
+ * Para que no pase, los campos nuevos de las entidades guardadas llevan valor por omisión.
  */
 class LocalDocumentCache<T : Any>(
     private val database: LocalDatabase,
@@ -59,7 +64,11 @@ class LocalDocumentCache<T : Any>(
 
     suspend fun clear() {
         mutex.withLock {
-            database.use { cacheDocumentQueries.remove(name) }
+            database.use {
+                cacheDocumentQueries.remove(name)
+                // Las copias dañadas también son datos de la cuenta: al cerrar sesión se van
+                for (slot in 1..MAX_DAMAGED_COPIES) cacheDocumentQueries.remove(damagedName(slot))
+            }
             deleteLegacyFiles()
             state.value = emptyValue
         }
@@ -70,9 +79,30 @@ class LocalDocumentCache<T : Any>(
             if (state.value != null) return
             importLegacyFile()
             val stored = database.use { cacheDocumentQueries.get(name).executeAsOneOrNull() }
-            state.value = stored?.let { decode(it) } ?: emptyValue
+            state.value = when (stored) {
+                null -> emptyValue
+                else -> decode(stored) ?: setAsideDamaged(stored)
+            }
         }
     }
+
+    /**
+     * FR-06: el documento existe pero no se pudo leer. Se copia a un espacio libre ("<nombre>.danado.1" a
+     * ".[MAX_DAMAGED_COPIES]"; si no hay, se reemplaza el último) y se sigue con el documento vacío. El
+     * siguiente save() escribe el documento nuevo, pero la copia queda para recuperarla.
+     */
+    private suspend fun setAsideDamaged(text: String): T {
+        val slot = database.use {
+            val free = (1..MAX_DAMAGED_COPIES).firstOrNull { cacheDocumentQueries.get(damagedName(it)).executeAsOneOrNull() == null }
+            val chosen = free ?: MAX_DAMAGED_COPIES
+            cacheDocumentQueries.put(damagedName(chosen), text)
+            chosen
+        }
+        AppLog.e(LOG_TAG, "El documento $name no se pudo leer (¿cambió su formato?); se guardó aparte como ${damagedName(slot)}")
+        return emptyValue
+    }
+
+    private fun damagedName(slot: Int) = "$name$DAMAGED_MARK$slot"
 
     /**
      * Pasa el archivo de la versión anterior a la base. Primero se guarda en la base y después se borra
@@ -105,10 +135,13 @@ class LocalDocumentCache<T : Any>(
         runCatching { fileSystem.delete(legacyTemp) }
     }
 
-    private companion object {
-        const val LOG_TAG = "BaseLocal"
+    internal companion object {
+        /** Las copias de un documento que no se pudo leer: "<nombre>.danado.<n>". */
+        const val DAMAGED_MARK = ".danado."
+        const val MAX_DAMAGED_COPIES = 3
+        private const val LOG_TAG = "BaseLocal"
 
         /** Marca "no había archivo viejo" (distinta de null = archivo dañado). */
-        const val NO_FILE = "\u0000sin-archivo"
+        private const val NO_FILE = "\u0000sin-archivo"
     }
 }

@@ -9,9 +9,11 @@ import org.vicpoo.gasolineproject.domain.auth.usecase.AuthStatus
 import org.vicpoo.gasolineproject.domain.auth.usecase.GetAuthStatusUseCase
 import org.vicpoo.gasolineproject.testing.FakeLocalDataOwnerStore
 import org.vicpoo.gasolineproject.testing.FakeSessionStore
+import org.vicpoo.gasolineproject.testing.FlakyTokenStore
 import org.vicpoo.gasolineproject.testing.testSession
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /** Al abrir la app (aun sin red): manda la expiración del refresh token, no la del JWT. */
@@ -93,5 +95,18 @@ class GetAuthStatusUseCaseTest {
 
         assertEquals(testSession().email, owners.owner?.email)
         assertEquals(testSession().userId, owners.owner?.userId)
+    }
+
+    @Test
+    fun keystoreNoRespondeAlAbrir_entraSinCerrarLaSesionNiBorrarLosTokens() = runTest {
+        // FR-07: antes se borraban los tokens y la sesión por un fallo pasajero del Keystore
+        val sessions = FakeSessionStore(testSession())
+        val store = FlakyTokenStore(tokens, failures = 1)
+
+        val status = GetAuthStatusUseCase(sessions, sessions, store, at("2026-11-20T08:00:00Z"), FakeLocalDataOwnerStore())()
+
+        assertEquals(AuthStatus.LoggedIn, status)
+        assertNotNull(sessions.state.value)
+        assertEquals(tokens, store.tokens)
     }
 }

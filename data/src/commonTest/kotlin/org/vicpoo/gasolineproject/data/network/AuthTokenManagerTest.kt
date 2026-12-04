@@ -15,6 +15,7 @@ import org.vicpoo.gasolineproject.domain.session.InMemoryTokenStore
 import org.vicpoo.gasolineproject.domain.session.TokenExpiry
 import org.vicpoo.gasolineproject.testing.FakeApiServer
 import org.vicpoo.gasolineproject.testing.FakeSessionStore
+import org.vicpoo.gasolineproject.testing.FlakyTokenStore
 import org.vicpoo.gasolineproject.testing.TEST_API_BASE_URL
 import org.vicpoo.gasolineproject.testing.noConnection
 import org.vicpoo.gasolineproject.testing.respondJson
@@ -23,6 +24,7 @@ import org.vicpoo.gasolineproject.testing.testJson
 import org.vicpoo.gasolineproject.testing.testSession
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -218,5 +220,18 @@ class AuthTokenManagerTest {
         assertEquals(RefreshResult.Renewed("jwt-otro"), result)
         assertNotNull(sessions.state.value)
         assertEquals("refresh-otro", store.tokens?.refreshToken)
+    }
+
+    @Test
+    fun keystoreNoResponde_laPeticionFallaComoSinConexion_yLaSesionSigue() = runTest {
+        // FR-07: un fallo pasajero del Keystore ya no deja la sesión abierta sin tokens
+        val flaky = FlakyTokenStore(oldTokens, failures = 1)
+        val flakyManager = AuthTokenManager(flaky, sessionApi, sessions, nowMillis = { clock })
+
+        assertFailsWith<SessionRefreshUnavailableException> { flakyManager.token() }
+
+        assertEquals("jwt-viejo", flakyManager.token())
+        assertEquals(oldTokens, flaky.tokens)
+        assertNotNull(sessions.state.value)
     }
 }

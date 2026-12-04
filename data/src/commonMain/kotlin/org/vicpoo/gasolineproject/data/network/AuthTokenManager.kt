@@ -11,6 +11,7 @@ import org.vicpoo.gasolineproject.domain.session.AuthTokens
 import org.vicpoo.gasolineproject.domain.session.SessionWriter
 import org.vicpoo.gasolineproject.domain.session.TokenExpiry
 import org.vicpoo.gasolineproject.domain.session.TokenStore
+import org.vicpoo.gasolineproject.domain.session.TokenStoreUnavailableException
 
 /** Resultado de intentar renovar la sesión. */
 sealed interface RefreshResult {
@@ -56,7 +57,7 @@ class AuthTokenManager(
 
     /** JWT para la siguiente petición (renovado si estaba por vencer y hay red). null = sin sesión. */
     override suspend fun token(): String? {
-        val tokens = store.read() ?: return null
+        val tokens = readTokens() ?: return null
         if (tokens.refreshToken == null ||
             !TokenExpiry.expiresWithin(tokens.accessExpiresAtUtc, nowMillis(), PROACTIVE_MARGIN_MS)
         ) {
@@ -85,7 +86,7 @@ class AuthTokenManager(
     suspend fun clear() = mutex.withLock { store.clear() }
 
     private suspend fun refresh(failedAccessToken: String): RefreshResult = mutex.withLock {
-        val current = store.read() ?: return@withLock RefreshResult.SessionEnded
+        val current = readTokens() ?: return@withLock RefreshResult.SessionEnded
 
         // Otra petición ya renovó mientras esta esperaba el candado
         if (current.accessToken != failedAccessToken) return@withLock RefreshResult.Renewed(current.accessToken)
@@ -124,7 +125,7 @@ class AuthTokenManager(
      */
     private suspend fun sessionEndedOrNewerToken(sentRefreshToken: String, code: String?): RefreshResult {
         if (code == ProblemCodes.SESSION_ALREADY_RENEWED) {
-            val stored = store.read()
+            val stored = readTokens()
             if (stored?.refreshToken != null && stored.refreshToken != sentRefreshToken) {
                 return RefreshResult.Renewed(stored.accessToken)
             }
@@ -133,6 +134,18 @@ class AuthTokenManager(
         endSession()
         return RefreshResult.SessionEnded
     }
+
+    /**
+     * Tokens guardados. FR-07: si el almacén no responde AHORA (Keystore ocupado), la petición falla como
+     * "sin conexión" ([SessionRefreshUnavailableException]): se reintenta después y la sesión NO se cierra.
+     */
+    private suspend fun readTokens(): AuthTokens? =
+        try {
+            store.read()
+        } catch (e: TokenStoreUnavailableException) {
+            AppLog.w("Sesion", "No se pudieron leer los tokens en este momento; se reintenta", e)
+            throw SessionRefreshUnavailableException()
+        }
 
     /** Llamar SOLO con el candado tomado. */
     private suspend fun endSession() {

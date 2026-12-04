@@ -8,11 +8,15 @@ import kotlinx.coroutines.flow.map
 import org.vicpoo.gasolineproject.domain.common.LastRefreshStore
 import org.vicpoo.gasolineproject.domain.connectivity.ConnectivityMonitor
 import org.vicpoo.gasolineproject.domain.rbac.PermissionChecker
+import org.vicpoo.gasolineproject.domain.session.AuthTokens
+import org.vicpoo.gasolineproject.domain.session.InMemoryTokenStore
 import org.vicpoo.gasolineproject.domain.session.LocalDataOwner
 import org.vicpoo.gasolineproject.domain.session.LocalDataOwnerStore
 import org.vicpoo.gasolineproject.domain.session.Session
 import org.vicpoo.gasolineproject.domain.session.SessionReader
 import org.vicpoo.gasolineproject.domain.session.SessionStore
+import org.vicpoo.gasolineproject.domain.session.TokenStore
+import org.vicpoo.gasolineproject.domain.session.TokenStoreUnavailableException
 import org.vicpoo.gasolineproject.domain.settings.ThemeMode
 import org.vicpoo.gasolineproject.domain.settings.ThemePreferenceStore
 
@@ -93,4 +97,27 @@ class FakeThemePreferenceStore(initial: ThemeMode = ThemeMode.SYSTEM) : ThemePre
     override suspend fun save(mode: ThemeMode) {
         this.mode.value = mode
     }
+}
+
+/**
+ * Almacén de tokens cuyo Keystore no responde las primeras [failures] lecturas (FR-07): lanza
+ * [TokenStoreUnavailableException] y después lee normal. Los tokens nunca se pierden.
+ */
+class FlakyTokenStore(initial: AuthTokens?, var failures: Int = 1) : TokenStore {
+    private val delegate = InMemoryTokenStore(initial)
+    val tokens: AuthTokens? get() = delegate.tokens
+    var reads = 0
+        private set
+
+    override suspend fun read(): AuthTokens? {
+        reads++
+        if (failures > 0) {
+            failures--
+            throw TokenStoreUnavailableException()
+        }
+        return delegate.read()
+    }
+
+    override suspend fun write(tokens: AuthTokens) = delegate.write(tokens)
+    override suspend fun clear() = delegate.clear()
 }

@@ -3,6 +3,7 @@ package org.vicpoo.gasolineproject.data.auth.repository
 import org.vicpoo.gasolineproject.domain.common.AppError
 import org.vicpoo.gasolineproject.domain.common.AppLog
 import org.vicpoo.gasolineproject.domain.common.AppResult
+import org.vicpoo.gasolineproject.domain.session.TokenStoreUnavailableException
 import org.vicpoo.gasolineproject.domain.common.map
 import org.vicpoo.gasolineproject.domain.common.onSuccess
 import kotlinx.coroutines.CancellationException
@@ -119,7 +120,11 @@ class AuthRepositoryImpl(
         }
 
     private suspend fun revokeRemoteSession() {
-        val refreshToken = tokenManager.currentTokens()?.refreshToken ?: return
+        val refreshToken = try {
+            tokenManager.currentTokens()?.refreshToken
+        } catch (e: TokenStoreUnavailableException) {
+            null // FR-07: el Keystore no respondió; la sesión se cierra en el teléfono de todos modos
+        } ?: return
         try {
             withTimeoutOrNull(LOGOUT_TIMEOUT_MS) { sessionApi.logout(refreshToken) }
         } catch (e: CancellationException) {

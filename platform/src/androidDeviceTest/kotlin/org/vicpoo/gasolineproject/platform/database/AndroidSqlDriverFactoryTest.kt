@@ -29,7 +29,8 @@ class AndroidSqlDriverFactoryTest {
     private val keyFile = File(context.noBackupFilesDir, "test_local_db.key")
     private val passphrases = DatabasePassphraseStore(keyFile, keyAlias = "gasoline_local_db_test")
     private val logger = RecordingLogger()
-    private val factory = AndroidSqlDriverFactory(context, logger, passphrases)
+    private var clock = 1_000L
+    private val factory = AndroidSqlDriverFactory(context, logger, passphrases, nowMillis = { clock++ }, sleep = {})
     private val drivers = mutableListOf<SqlDriver>()
 
     @After
@@ -37,7 +38,16 @@ class AndroidSqlDriverFactoryTest {
         drivers.forEach { it.close() }
         context.deleteDatabase(DB_NAME)
         passphrases.delete()
+        asideCopies().forEach { it.delete() }
     }
+
+    /** Copias apartadas de la base y de su llave (FR-05: ya no se borran, se renombran). */
+    private fun asideCopies(): List<File> =
+        listOfNotNull(context.getDatabasePath(DB_NAME).parentFile, keyFile.parentFile)
+            .flatMap { dir -> dir.listFiles().orEmpty().toList() }
+            .filter { AndroidSqlDriverFactory.ASIDE_MARK in it.name && (it.name.startsWith(DB_NAME) || it.name.startsWith(keyFile.name)) }
+
+    private fun asideDatabases(): List<File> = asideCopies().filter { it.name.startsWith("$DB_NAME${AndroidSqlDriverFactory.ASIDE_MARK}") }
 
     @Test
     fun creaLaBase_yAlReabrirLeeLoQueSeGuardo() {
@@ -72,23 +82,50 @@ class AndroidSqlDriverFactoryTest {
     }
 
     @Test
-    fun siSePierdeLaLlave_borraLaBase_laCreaVacia_yDejaUnError() {
+    fun siSePierdeLaLlave_apartaLaBase_laCreaVacia_yDejaUnError() {
         open().insert("viejo")
         closeLast()
         passphrases.delete() // como si el Keystore hubiera perdido la llave
 
         assertEquals(emptyList<String>(), open().values())
         assertEquals(1, logger.errors.size)
+        assertEquals(1, asideDatabases().size, "La base vieja se aparta, no se borra")
     }
 
     @Test
-    fun siElArchivoDeLlaveSeDana_borraLaBase_yLaCreaVacia() {
+    fun siElArchivoDeLlaveSeDana_apartaLaBase_yLaCreaVacia() {
         open().insert("viejo")
         closeLast()
         keyFile.writeBytes(ByteArray(40) { 7 })
 
         assertEquals(emptyList<String>(), open().values())
         assertEquals(1, logger.errors.size)
+        assertEquals(1, asideDatabases().size)
+    }
+
+    @Test
+    fun siElArchivoDeLaBaseSeDana_seApartaYSeCreaOtraConLaMismaLlave() {
+        open().insert("viejo")
+        closeLast()
+        val key = passphrases.read()!!
+        context.getDatabasePath(DB_NAME).writeBytes(ByteArray(4096) { 3 })
+
+        assertEquals(emptyList<String>(), open().values())
+        assertEquals(1, logger.errors.size)
+        assertEquals(1, asideDatabases().size)
+        assertEquals(key.toList(), passphrases.read()!!.toList(), "La llave se conserva: la copia apartada sigue abriendo")
+    }
+
+    @Test
+    fun soloSeGuardanLasDosCopiasApartadasMasRecientes() {
+        repeat(3) {
+            open().insert("viejo $it")
+            closeLast()
+            passphrases.delete()
+        }
+        open()
+
+        assertEquals(AndroidSqlDriverFactory.MAX_ASIDE_COPIES, asideDatabases().map { it.name.substringAfterLast('-') }.distinct().size)
     }
 
     @Test

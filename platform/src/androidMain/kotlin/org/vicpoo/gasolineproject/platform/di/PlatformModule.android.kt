@@ -18,6 +18,7 @@ import org.vicpoo.gasolineproject.domain.connectivity.ConnectivityMonitor
 import org.vicpoo.gasolineproject.domain.database.SqlDriverFactory
 import org.vicpoo.gasolineproject.domain.device.ClientDeviceInfo
 import org.vicpoo.gasolineproject.domain.session.CachedTokenStore
+import org.vicpoo.gasolineproject.domain.session.SessionWriter
 import org.vicpoo.gasolineproject.domain.session.TokenStore
 import org.vicpoo.gasolineproject.domain.files.AppDirectories
 import org.vicpoo.gasolineproject.domain.files.FileCipher
@@ -63,7 +64,17 @@ actual val platformModule: Module = module {
     single<ClientDeviceInfo> { AndroidClientDeviceInfo() }
 
     // Tokens de la sesión cifrados con una llave del Android Keystore; el texto cifrado lo guarda data (KeyValueStore)
-    single<TokenStore> { CachedTokenStore(KeystoreTokenStore(store = get(), json = get())) }
+    single<TokenStore> {
+        val scope = this
+        CachedTokenStore(
+            KeystoreTokenStore(
+                store = get(),
+                json = get(),
+                // FR-07: si los tokens se perdieron para siempre, la app regresa al login (los datos del teléfono se conservan)
+                onTokensLost = { scope.get<SessionWriter>().clear() },
+            ),
+        )
+    }
 
     // Base local cifrada con SQLCipher (contraseña protegida por el Android Keystore)
     single<SqlDriverFactory> { AndroidSqlDriverFactory(androidContext(), get()) }

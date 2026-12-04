@@ -4,9 +4,11 @@ import org.vicpoo.gasolineproject.domain.common.AppClock
 import org.vicpoo.gasolineproject.domain.license.mustUploadLicense
 import org.vicpoo.gasolineproject.domain.session.LocalDataOwner
 import org.vicpoo.gasolineproject.domain.session.LocalDataOwnerStore
+import org.vicpoo.gasolineproject.domain.session.Session
 import org.vicpoo.gasolineproject.domain.session.SessionReader
 import org.vicpoo.gasolineproject.domain.session.SessionWriter
 import org.vicpoo.gasolineproject.domain.session.TokenStore
+import org.vicpoo.gasolineproject.domain.session.TokenStoreUnavailableException
 import org.vicpoo.gasolineproject.domain.session.isSessionExpired
 
 /**
@@ -26,7 +28,14 @@ class GetAuthStatusUseCase(
 ) {
     suspend operator fun invoke(): AuthStatus {
         val session = sessionReader.current()
-        val tokens = tokenStore.read()
+        var tokensUnavailable = false
+        val tokens = try {
+            tokenStore.read()
+        } catch (e: TokenStoreUnavailableException) {
+            // FR-07: el Keystore no respondió al abrir la app. Los tokens siguen guardados: NO se cierra la sesión
+            tokensUnavailable = true
+            null
+        }
 
         // Instalaciones de antes de LocalDataOwner: los datos del teléfono son de la última sesión.
         // Se anota ANTES de borrar una sesión vencida, para reconocer si después entra otra cuenta.
@@ -34,12 +43,16 @@ class GetAuthStatusUseCase(
             ownerStore.save(LocalDataOwner(userId = session.userId, email = session.email))
         }
 
+        if (tokensUnavailable && session != null) return session.status()
+
         if (session == null || tokens == null || tokens.isSessionExpired(clock.nowMillis())) {
             if (session != null) sessionWriter.clear()
             if (tokens != null) tokenStore.clear()
             return AuthStatus.LoggedOut
         }
-        // Solo a quien maneja (viaje.registrar) se le pide la licencia
-        return if (session.mustUploadLicense) AuthStatus.NeedsLicense else AuthStatus.LoggedIn
+        return session.status()
     }
+
+    // Solo a quien maneja (viaje.registrar) se le pide la licencia
+    private fun Session.status(): AuthStatus = if (mustUploadLicense) AuthStatus.NeedsLicense else AuthStatus.LoggedIn
 }
