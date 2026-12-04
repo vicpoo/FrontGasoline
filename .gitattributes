@@ -1,0 +1,3 @@
+# Todos los archivos de texto se guardan con fin de línea LF, aunque el editor use CRLF en Windows.
+# Evita diffs donde cambia el archivo completo solo por los saltos de línea.
+* text=auto eol=lf
