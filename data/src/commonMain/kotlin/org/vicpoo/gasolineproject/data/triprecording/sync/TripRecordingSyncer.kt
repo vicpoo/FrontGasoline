@@ -63,7 +63,8 @@ import kotlin.math.round
  * Si la API rechaza algo guarda el mensaje y el código en ese registro y continúa con lo demás.
  * Un rechazo definitivo (4xx, ver [SyncRejection]) ya no se reenvía en automático: espera a que el
  * usuario lo corrija (editar la recarga / volver a guardar "Registrar Viaje") o toque "Reintentar".
- * Un lote de puntos GPS rechazado se descarta (se cuenta en pointsDiscarded) para no bloquear el viaje.
+ * Los puntos GPS que la API no guarda (fuera del periodo del viaje o inválidos) se descartan, se cuentan en
+ * pointsDiscarded y quedan en la bitácora, para no bloquear el viaje (ver [RoutePointsUploader]).
  *
  * Cada paso queda en la bitácora [log] (pantalla "Envíos pendientes") con su resultado y duración.
  *
@@ -90,9 +91,9 @@ class TripRecordingSyncer(
     val isSyncing: StateFlow<Boolean> = syncing.asStateFlow()
 
     // Cada paso vive en su propia clase (una responsabilidad cada una)
-    private val trips = TripUploader(store, api)
-    private val points = RoutePointsUploader(store, api)
-    private val pauses = PauseUploader(store, api)
+    private val trips = TripUploader(store, api, log)
+    private val points = RoutePointsUploader(store, api, log)
+    private val pauses = PauseUploader(store, api, log)
     private val fuelLoads = FuelLoadUploader(store, api)
 
     override fun requestSync() {

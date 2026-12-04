@@ -9,7 +9,7 @@ data class DateRange(val from: String, val to: String)
  */
 object ReportPeriods {
 
-    /** null = sin límite (todo el historial). */
+    /** null solo si [todayIso] no es una fecha, o con CUSTOM (sus fechas las da [rangeOf] con filtros). */
     fun rangeOf(period: ReportPeriod, todayIso: String): DateRange? {
         val (year, month, day) = parseDate(todayIso) ?: return null
         val today = date(year, month, day)
@@ -25,7 +25,11 @@ object ReportPeriods {
                 DateRange(date(y, m, 1), today)
             }
             ReportPeriod.THIS_YEAR -> DateRange(date(year, 1, 1), today)
-            ReportPeriod.ALL_TIME -> null
+            // El mes actual y los 11 anteriores completos: como máximo 12 meses, dentro del tope de 366 días de la API
+            ReportPeriod.LAST_12_MONTHS -> {
+                val (y, m) = minusMonths(year, month, 11)
+                DateRange(date(y, m, 1), today)
+            }
             // Las fechas las eligió el usuario: ver rangeOf(filters, ...)
             ReportPeriod.CUSTOM -> null
         }

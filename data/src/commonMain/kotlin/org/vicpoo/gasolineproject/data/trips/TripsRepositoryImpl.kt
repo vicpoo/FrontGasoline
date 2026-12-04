@@ -69,7 +69,9 @@ data class FuelLoadEntity(
  * - refresh() descarga SOLO la lista de viajes (ya traen quién manejó): 1 petición.
  * - loadDetails() descarga cargas y ruta por bloques (los 4 que se ven, luego los siguientes).
  * - RBAC: con viaje.ver_todos se ven los viajes de toda la empresa; si no, solo los propios.
- *   Las cargas se piden por viaje (?viajeId=) porque así las permite la API a quien solo ve sus viajes.
+ *   Las cargas y la ruta de un viaje piden lo mismo que su detalle en la API: viaje.ver_detalle o
+ *   viaje.registrar (H-25). Con solo viaje.ver_propios la API responde 403: la lista se ve sin cargas ni
+ *   ruta y ya no se vuelven a pedir en cada actualización (FR-26).
  */
 class TripsRepositoryImpl(
     private val api: TripsApi,
@@ -197,6 +199,8 @@ class TripsRepositoryImpl(
                 async {
                     val loadsResult = safeApiCall { api.getFuelLoads(trip.id) }
                     if (loadsResult is AppResult.Failure && loadsResult.error == AppError.NoConnection) noConnection = true
+                    // FR-26: sin permiso para el detalle (403) no tiene caso volver a pedirlo en cada actualización
+                    val forbidden = loadsResult is AppResult.Failure && loadsResult.error is AppError.Forbidden
                     val loads = loadsResult.getOrNull()?.map {
                         FuelLoadEntity(it.cargaCombustibleId, it.litros, it.monto, it.fotoComprobanteUrl, it.fechaCarga, it.ubicacionLat, it.ubicacionLng)
                     }
@@ -209,7 +213,7 @@ class TripsRepositoryImpl(
                     trip.copy(
                         fuelLoads = loads ?: trip.fuelLoads,
                         route = route ?: trip.route,
-                        detailsLoaded = loads != null,
+                        detailsLoaded = loads != null || forbidden,
                     )
                 }
             }.awaitAll()

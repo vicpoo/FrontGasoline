@@ -46,6 +46,13 @@ class AuthRepositoryImpl(
                     nombreDispositivo = device.name?.take(MAX_DEVICE_NAME),
                 ),
             )
+        }.let { result ->
+            // FR-28: en el login un 401 son credenciales incorrectas, no una sesión que terminó
+            if (result is AppResult.Failure && result.error == AppError.Unauthorized) {
+                AppResult.Failure(AppError.InvalidCredentials)
+            } else {
+                result
+            }
         }.map { response ->
             // Entra otra cuenta: se borra lo que dejó la anterior ANTES de guardar la sesión nueva
             // (así nada de la cuenta anterior se muestra ni se envía con esta sesión)

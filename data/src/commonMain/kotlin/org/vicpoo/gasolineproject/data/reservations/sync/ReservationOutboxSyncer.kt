@@ -6,7 +6,11 @@ import org.vicpoo.gasolineproject.domain.common.AppError
 import org.vicpoo.gasolineproject.domain.common.AppResult
 import org.vicpoo.gasolineproject.domain.common.httpCode
 import org.vicpoo.gasolineproject.domain.common.serverMessage
+import org.vicpoo.gasolineproject.data.network.ProblemCodes
+import org.vicpoo.gasolineproject.data.network.hasProblemCode
+import org.vicpoo.gasolineproject.data.network.asUuidOrNull
 import org.vicpoo.gasolineproject.data.network.safeApiCall
+import org.vicpoo.gasolineproject.data.reservations.local.OUTBOX_ID_PREFIX
 import org.vicpoo.gasolineproject.domain.session.SessionReader
 import org.vicpoo.gasolineproject.domain.sync.BackgroundSyncScheduler
 import org.vicpoo.gasolineproject.domain.sync.PendingSyncKind
@@ -20,8 +24,12 @@ import org.vicpoo.gasolineproject.data.reservations.remote.ReservationApi
 /**
  * Envía las solicitudes que se hicieron sin conexión.
  * - Sin red / sesión vencida: se detiene y quedan en cola (pide reintentar al volver la red).
- * - Rechazo de la API (ej. 409 "ya tienes una solicitud para ese carro" o el carro ya no está
- *   disponible): se guarda el mensaje en esa solicitud ("No se pudo enviar") y no se reenvía sola.
+ * - Cada solicitud viaja con su UUID (FR-08): si la respuesta se perdió, el reenvío regresa la misma
+ *   solicitud y sale de la cola.
+ * - 409 SOLICITUD_PENDIENTE: el empleado ya tiene una solicitud pendiente para ese carro (la hizo desde
+ *   otro teléfono o una versión anterior de la app sin UUID). Lo que pidió ya existe: sale de la cola.
+ * - Otro rechazo (ej. el carro ya no está disponible): se guarda el mensaje en esa solicitud
+ *   ("No se pudo enviar") y no se reenvía sola.
  * - Error temporal (5xx): se reintenta en la siguiente vuelta.
  * - Si se envió alguna, se vuelve a leer "Mis solicitudes" ([onSent]) para que aparezca ya con su estado real.
  */
@@ -53,6 +61,7 @@ class ReservationOutboxSyncer(
                     carroId = item.vehicleServerId,
                     empleadoSolicitanteId = employeeId,
                     motivo = item.reason,
+                    solicitudReservaId = item.localId.removePrefix(OUTBOX_ID_PREFIX).asUuidOrNull(),
                 )
                 when (val result = safeApiCall { api.create(request) }) {
                     is AppResult.Success -> {
@@ -64,7 +73,14 @@ class ReservationOutboxSyncer(
                             if (result.error == AppError.NoConnection) scheduler.requestWhenOnline()
                             return@withLock result
                         }
-                        outbox.markError(item.localId, result.error.httpCode() ?: -1, result.error.serverMessage())
+                        if (result.error.hasProblemCode(ProblemCodes.PENDING_REQUEST)) {
+                            outbox.remove(item.localId)
+                            sentAny = true
+                        } else if (!result.error.hasProblemCode(ProblemCodes.MODIFIED_BY_OTHER)) {
+                            // El código decide si se reintenta sola (5xx, 429) o espera al usuario (4xx)
+                            outbox.markError(item.localId, result.error.httpCode() ?: -1, result.error.serverMessage())
+                        }
+                        // 409 MODIFICADO_POR_OTRO: chocó con otra petición; se queda en cola sin error y se reintenta
                     }
                 }
             }

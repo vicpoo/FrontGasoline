@@ -19,8 +19,9 @@ import org.vicpoo.gasolineproject.domain.sync.isTemporaryHttpStatus
 import org.vicpoo.gasolineproject.domain.sync.recordTemporarySyncFailure
 
 /**
- * ProblemDetails de APIGasoline (ExceptionHandlingMiddleware): { status, title, detail } y, en algunos 409,
- * extensiones como { codigo: "VIAJE_EN_CURSO", viajeId, empleadoOperadorId, fechaInicio }.
+ * ProblemDetails de APIGasoline (RespuestaProblema): { status, title, detail, codigo } en TODOS los errores
+ * (ver [ProblemCodes]) y, en algunos 409, datos para decidir qué hacer, como { viajeId, empleadoOperadorId,
+ * fechaInicio } de VIAJE_EN_CURSO o { estado } de VIAJE_YA_CERRADO.
  */
 private class ParsedProblem(val message: String?, val code: String?, val data: Map<String, String>)
 
@@ -84,6 +85,19 @@ suspend fun <T> safeApiCall(block: suspend () -> T): AppResult<T> =
         // Cualquier otro error del lado de la app: antes se mostraba como "sin conexión" y confundía
         logApiError(e)
         AppResult.Failure(AppError.Unknown(e))
+    }
+
+/**
+ * "codigo" del ProblemDetails de una respuesta de error, para quien maneja la [ResponseException] sin
+ * pasar por [safeApiCall] (la renovación de la sesión). null si no lo trae o el cuerpo no se puede leer.
+ */
+internal suspend fun ResponseException.problemCode(): String? =
+    try {
+        parseProblem(response.bodyAsText()).code
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
     }
 
 /** Deja la causa real en la bitácora (Logcat: filtra por "Gasoline/API") para poder diagnosticar. */

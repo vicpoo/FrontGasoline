@@ -8,6 +8,9 @@ import org.vicpoo.gasolineproject.domain.common.AppResult
 import org.vicpoo.gasolineproject.domain.common.httpCode
 import org.vicpoo.gasolineproject.domain.common.serverMessage
 import org.vicpoo.gasolineproject.domain.common.AppScope
+import org.vicpoo.gasolineproject.data.network.ProblemCodes
+import org.vicpoo.gasolineproject.data.network.hasProblemCode
+import org.vicpoo.gasolineproject.data.network.isPermanentRejection
 import org.vicpoo.gasolineproject.data.network.safeApiCall
 import org.vicpoo.gasolineproject.domain.sync.BackgroundSyncScheduler
 import org.vicpoo.gasolineproject.domain.sync.PendingSyncTask
@@ -29,19 +32,28 @@ import org.vicpoo.gasolineproject.data.triprecording.remote.PuntoRutaRequestDto
 import org.vicpoo.gasolineproject.data.triprecording.remote.ReceiptUpload
 import org.vicpoo.gasolineproject.data.triprecording.remote.SincronizarViajeRequestDto
 import org.vicpoo.gasolineproject.data.triprecording.remote.TripRecordingApi
+import org.vicpoo.gasolineproject.domain.triprecording.SyncLogResult
 import org.vicpoo.gasolineproject.domain.triprecording.TripRecordingSync
 import kotlin.math.round
 
 /**
  * Paso 3: manda las pausas y reanudaciones en orden, con la hora del teléfono.
  *
- * Si la API responde 4xx ("ya está en pausa" / "no está en pausa") la llamada anterior sí llegó
- * aunque se perdió la respuesta: se marca como enviada. Un error temporal (5xx, 408, 429) NO:
- * se detiene aquí y se reintenta en la siguiente sincronización, para no perder la pausa.
+ * Con la API idempotente (H-05), reenviar la MISMA pausa o reanudación responde 200. Lo demás se decide
+ * por el código del error, no por el texto:
+ * - 409 YA_EN_PAUSA / NO_EN_PAUSA: la llamada anterior sí llegó (o ya estaba así): se marca como enviada.
+ * - 409 VIAJE_NO_EN_CURSO: alguien cerró el viaje en el servidor; la pausa ya no se puede registrar.
+ *   Se marca como enviada (si no, el viaje quedaría atorado) y se anota en la bitácora.
+ * - Otro rechazo definitivo (400 por fechas, 403, 404): reenviarlo daría lo mismo. Igual que antes se marca
+ *   como enviada para no bloquear el viaje, pero ahora queda anotado en la bitácora con el motivo (FR-03).
+ * - Error temporal (5xx, 408, 429, 409 MODIFICADO_POR_OTRO): se detiene aquí y se reintenta en la siguiente
+ *   sincronización, para no perder la pausa.
  */
 internal class PauseUploader(
     private val store: TripRecordingLocalStore,
     private val api: TripRecordingApi,
+    /** Bitácora de "Envíos pendientes": aquí se anota la pausa que la API ya no aceptó. */
+    private val log: TripSyncLog? = null,
 ) {
 
     suspend fun send(trip: TripEntity, serverId: String): Step {
@@ -57,8 +69,10 @@ internal class PauseUploader(
                     is AppResult.Success -> markPause(trip.localId, pause.localId) { it.copy(startSent = true) }
                     is AppResult.Failure -> {
                         if (result.error.stopsSync()) return Step.Stop(result.error)
-                        if (!SyncRejection.isPermanent(result.error.httpCode())) return Step.Deferred(result.error)
-                        // 400 "ya está en pausa": la llamada anterior sí llegó aunque se perdió la respuesta
+                        if (!result.error.isPermanentRejection()) return Step.Deferred(result.error)
+                        if (!result.error.hasProblemCode(ProblemCodes.ALREADY_PAUSED)) {
+                            log?.record(STEP_PAUSE, SyncLogResult.REJECTED, NOT_RECORDED + result.error.messageOrDefault(), result.error.httpCode())
+                        }
                         markPause(trip.localId, pause.localId) { it.copy(startSent = true) }
                     }
                 }
@@ -68,8 +82,10 @@ internal class PauseUploader(
                     is AppResult.Success -> markPause(trip.localId, pause.localId) { it.copy(endSent = true) }
                     is AppResult.Failure -> {
                         if (result.error.stopsSync()) return Step.Stop(result.error)
-                        if (!SyncRejection.isPermanent(result.error.httpCode())) return Step.Deferred(result.error)
-                        // 400 "no está en pausa": ya se había reanudado
+                        if (!result.error.isPermanentRejection()) return Step.Deferred(result.error)
+                        if (!result.error.hasProblemCode(ProblemCodes.NOT_PAUSED)) {
+                            log?.record(STEP_RESUME, SyncLogResult.REJECTED, NOT_RECORDED + result.error.messageOrDefault(), result.error.httpCode())
+                        }
                         markPause(trip.localId, pause.localId) { it.copy(endSent = true) }
                     }
                 }
@@ -82,5 +98,11 @@ internal class PauseUploader(
         store.updateTrip(tripLocalId) { entity ->
             entity.copy(pauses = entity.pauses.map { if (it.localId == pauseLocalId) transform(it) else it })
         }
+    }
+
+    private companion object {
+        const val STEP_PAUSE = "Pausa del viaje"
+        const val STEP_RESUME = "Reanudación del viaje"
+        const val NOT_RECORDED = "El servidor no la registró y ya no se reintenta: "
     }
 }

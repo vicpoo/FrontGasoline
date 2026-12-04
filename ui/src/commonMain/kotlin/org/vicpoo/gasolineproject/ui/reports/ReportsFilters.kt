@@ -48,7 +48,7 @@ import org.vicpoo.gasolineproject.ui.resources.reports_date_picker_cancel
 import org.vicpoo.gasolineproject.ui.resources.reports_date_picker_end
 import org.vicpoo.gasolineproject.ui.resources.reports_date_picker_start
 import org.vicpoo.gasolineproject.ui.resources.reports_date_picker_title
-import org.vicpoo.gasolineproject.ui.resources.reports_period_all_time
+import org.vicpoo.gasolineproject.ui.resources.reports_period_last_12_months
 import org.vicpoo.gasolineproject.ui.resources.reports_period_custom
 import org.vicpoo.gasolineproject.ui.resources.reports_period_last_3_months
 import org.vicpoo.gasolineproject.ui.resources.reports_period_last_month
@@ -246,6 +246,6 @@ internal fun ReportPeriod.label(): StringResource = when (this) {
     ReportPeriod.LAST_MONTH -> Res.string.reports_period_last_month
     ReportPeriod.LAST_3_MONTHS -> Res.string.reports_period_last_3_months
     ReportPeriod.THIS_YEAR -> Res.string.reports_period_this_year
-    ReportPeriod.ALL_TIME -> Res.string.reports_period_all_time
+    ReportPeriod.LAST_12_MONTHS -> Res.string.reports_period_last_12_months
     ReportPeriod.CUSTOM -> Res.string.reports_period_custom
 }

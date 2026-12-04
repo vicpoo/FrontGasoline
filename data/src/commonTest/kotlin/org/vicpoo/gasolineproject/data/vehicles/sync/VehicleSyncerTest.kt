@@ -198,4 +198,34 @@ class VehicleSyncerTest {
         assertEquals(SyncState.PENDING_UPDATE, saved.syncState)
         assertEquals(409, saved.lastSyncErrorCode)
     }
+
+    @Test
+    fun crear_mandaElUuidDelTelefonoComoCarroId() = runTest {
+        // FR-08: si la respuesta se pierde, el reenvío no choca con "ya existe un carro con esas placas"
+        val uuid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        local.upsert(pending(localId = "loc-$uuid"))
+        var body = ""
+        api.handler = { request ->
+            body = (request.body as TextContent).text
+            respondJson(carroCreado, HttpStatusCode.Created)
+        }
+
+        syncer.syncPending()
+
+        assertTrue(body.contains("\"carroId\":\"$uuid\""), body)
+    }
+
+    @Test
+    fun editar_noMandaCarroId() = runTest {
+        local.upsert(pending(serverId = "srv-1", state = SyncState.PENDING_UPDATE))
+        var body = ""
+        api.handler = { request ->
+            body = (request.body as TextContent).text
+            respondJson(carroCreado)
+        }
+
+        syncer.syncPending()
+
+        assertTrue(!body.contains("carroId"), body)
+    }
 }

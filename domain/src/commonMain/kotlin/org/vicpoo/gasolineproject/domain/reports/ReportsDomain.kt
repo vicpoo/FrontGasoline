@@ -7,7 +7,11 @@ import org.vicpoo.gasolineproject.domain.common.AppResult
  * Periodo del reporte (los rangos los calcula [ReportPeriods]).
  * CUSTOM = fechas que eligió el usuario en el calendario ([ReportFilters.customFrom] / [ReportFilters.customTo]).
  */
-enum class ReportPeriod { THIS_MONTH, LAST_MONTH, LAST_3_MONTHS, THIS_YEAR, ALL_TIME, CUSTOM }
+/**
+ * Periodos del reporte. La API acepta como máximo 366 días por consulta (y sin fechas devuelve solo el
+ * último mes), así que no hay "todo el historial": el periodo más largo es [LAST_12_MONTHS] (FR-18).
+ */
+enum class ReportPeriod { THIS_MONTH, LAST_MONTH, LAST_3_MONTHS, THIS_YEAR, LAST_12_MONTHS, CUSTOM }
 
 /** Qué se quiere ver: un periodo y toda la flota (vehicleId == null) o un solo carro. */
 data class ReportFilters(

@@ -7,6 +7,8 @@ import org.vicpoo.gasolineproject.domain.common.AppLog
 import org.vicpoo.gasolineproject.domain.common.AppResult
 import org.vicpoo.gasolineproject.domain.common.httpCode
 import org.vicpoo.gasolineproject.domain.common.serverMessage
+import org.vicpoo.gasolineproject.data.network.ProblemCodes
+import org.vicpoo.gasolineproject.data.network.asUuidOrNull
 import org.vicpoo.gasolineproject.data.network.safeApiCall
 import org.vicpoo.gasolineproject.domain.sync.BackgroundSyncScheduler
 import org.vicpoo.gasolineproject.domain.sync.PendingSyncKind
@@ -67,7 +69,9 @@ class VehicleSyncer(
     }
 
     private suspend fun pushCreate(entity: VehicleEntity): AppResult<Unit> {
-        val dto = when (val created = safeApiCall { api.create(entity.toRequest()) }) {
+        // El carro viaja con el UUID del teléfono ("loc-<uuid>"): reenviarlo no lo duplica (FR-08)
+        val request = entity.toRequest().copy(carroId = entity.localId.removePrefix(LOCAL_ID_PREFIX).asUuidOrNull())
+        val dto = when (val created = safeApiCall { api.create(request) }) {
             is AppResult.Failure -> return created
             is AppResult.Success -> created.data
         }
@@ -197,7 +201,10 @@ class VehicleSyncer(
 }
 
 /** Código del ProblemDetails de la API: ya hay un cambio más reciente de ese carro (otro celular). */
-internal const val NEWER_CHANGE_CODE = "CAMBIO_MAS_RECIENTE"
+internal const val NEWER_CHANGE_CODE = ProblemCodes.NEWER_CHANGE
+
+/** Los vehículos creados en el teléfono se guardan como "loc-<uuid>" (ver OfflineFirstVehicleRepository). */
+private const val LOCAL_ID_PREFIX = "loc-"
 
 /** Lo que ve el usuario en el vehículo hasta la siguiente actualización. */
 internal const val NEWER_CHANGE_MESSAGE = "Otro celular guardó un cambio más reciente de este vehículo; se conservó ese."

@@ -1,6 +1,7 @@
 package org.vicpoo.gasolineproject.data.reservations
 
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.vicpoo.gasolineproject.domain.common.AppClock
@@ -26,6 +27,7 @@ import org.vicpoo.gasolineproject.testing.testJson
 import org.vicpoo.gasolineproject.testing.testSession
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /** "Solicitar vehículo" sin conexión: se guarda en cola y se envía sola al volver la red. */
@@ -147,5 +149,60 @@ class ReservationOutboxTest {
         assertEquals(AppResult.Failure(AppError.NoConnection), result)
         assertEquals(1, outbox.all().size)
         assertEquals(2, scheduler.whenOnlineCalls)
+    }
+
+    /** solicitudReservaId que se mandó en cada POST, en orden. */
+    private val sentIds = mutableListOf<String?>()
+
+    private fun recordId(body: Any) {
+        val text = (body as? TextContent)?.text ?: return
+        sentIds += Regex("\"solicitudReservaId\":\"([^\"]+)\"").find(text)?.groupValues?.get(1)
+    }
+
+    @Test
+    fun laColaReenviaConElMismoUuidQueSeMandoAlPrincipio() = runTest {
+        // FR-08: si la respuesta se perdió, la API reconoce el reenvío y regresa la misma solicitud
+        api.handler = { request -> recordId(request.body); noConnection() }
+        repository.requestVehicle(vocho, "Visita")
+
+        api.handler = { request -> recordId(request.body); respondJson("{}", HttpStatusCode.Created) }
+        syncer.syncPending()
+
+        assertEquals(2, sentIds.size)
+        val id = assertNotNull(sentIds.first())
+        assertEquals(id, sentIds.last())
+        assertTrue(outbox.all().isEmpty())
+    }
+
+    @Test
+    fun solicitudPendiente409_loQuePidioYaExiste_saleDeLaCola() = runTest {
+        api.handler = { noConnection() }
+        repository.requestVehicle(vocho, "Visita")
+
+        api.handler = {
+            respondProblem(
+                HttpStatusCode.Conflict,
+                "Ya tienes una solicitud pendiente para este carro",
+                "SOLICITUD_PENDIENTE",
+                "solicitudReservaId" to "r-9",
+            )
+        }
+        syncer.syncPending()
+
+        assertTrue(outbox.all().isEmpty())
+        assertEquals(1, refreshesAfterSend)
+    }
+
+    @Test
+    fun modificadoPorOtro409_esTemporal_sigueEnColaSinError() = runTest {
+        api.handler = { noConnection() }
+        repository.requestVehicle(vocho, "Visita")
+
+        api.handler = { respondProblem(HttpStatusCode.Conflict, "Otro usuario la modificó", "MODIFICADO_POR_OTRO") }
+        syncer.syncPending()
+
+        val pending = outbox.all().single()
+        assertEquals(null, pending.errorCode)
+        assertEquals(ReservationStatus.NOT_SENT, repository.observeMine().first().single().status)
     }
 }

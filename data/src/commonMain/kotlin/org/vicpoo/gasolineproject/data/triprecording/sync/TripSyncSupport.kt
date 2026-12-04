@@ -95,16 +95,8 @@ internal fun FuelEntity.toForm(
 internal const val ESTADO_EN_CURSO = "enCurso"
 
 /** 409 de la API: el carro ya tiene otro viaje abierto (trae viajeId, empleadoOperadorId y fechaInicio). */
-internal const val CODIGO_VIAJE_EN_CURSO = "VIAJE_EN_CURSO"
+internal const val CODIGO_VIAJE_EN_CURSO = org.vicpoo.gasolineproject.data.network.ProblemCodes.TRIP_IN_PROGRESS
 
-private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-
-/**
- * El id local para mandarlo a la API como UUID del registro. Los viajes y recargas ya se crean con
- * Uuid.random(); si por algo no es un UUID válido no se manda (la API generaría uno propio).
- */
-internal fun String.asUuidOrNull(): String? =
-    takeIf { UUID_REGEX.matches(it) && it != "00000000-0000-0000-0000-000000000000" }
 
 /**
  * Reconoce el viaje del teléfono en un 409 VIAJE_EN_CURSO: mismo operador y misma hora de inicio

@@ -7,6 +7,7 @@ import org.vicpoo.gasolineproject.domain.common.ValidationReason
 import org.vicpoo.gasolineproject.ui.resources.Res
 import org.vicpoo.gasolineproject.ui.resources.error_file_too_large
 import org.vicpoo.gasolineproject.ui.resources.error_forbidden
+import org.vicpoo.gasolineproject.ui.resources.error_invalid_credentials
 import org.vicpoo.gasolineproject.ui.resources.error_invalid_file_type
 import org.vicpoo.gasolineproject.ui.resources.error_invalid_format
 import org.vicpoo.gasolineproject.ui.resources.error_no_company
@@ -23,6 +24,7 @@ import org.vicpoo.gasolineproject.ui.resources.error_unknown
 fun AppError.asText(): String = when (this) {
     AppError.NoConnection -> stringResource(Res.string.error_no_connection)
     AppError.Unauthorized -> stringResource(Res.string.error_unauthorized)
+    AppError.InvalidCredentials -> stringResource(Res.string.error_invalid_credentials)
     is AppError.Forbidden -> message?.takeIf { it.isNotBlank() } ?: stringResource(Res.string.error_forbidden)
     AppError.NotFound -> stringResource(Res.string.error_not_found)
     AppError.NoCompany -> stringResource(Res.string.error_no_company)

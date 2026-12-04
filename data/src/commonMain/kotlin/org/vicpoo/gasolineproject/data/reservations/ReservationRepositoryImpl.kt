@@ -25,6 +25,7 @@ import org.vicpoo.gasolineproject.domain.sync.SyncRejection
 import org.vicpoo.gasolineproject.domain.reservations.RequestOutcome
 import org.vicpoo.gasolineproject.domain.reservations.RequestedVehicle
 import org.vicpoo.gasolineproject.data.reservations.local.MyReservationsSnapshot
+import org.vicpoo.gasolineproject.data.reservations.local.OUTBOX_ID_PREFIX
 import org.vicpoo.gasolineproject.data.reservations.local.OutgoingRequestEntity
 import org.vicpoo.gasolineproject.data.reservations.local.ReservationOutbox
 import org.vicpoo.gasolineproject.data.reservations.local.ReservationRequestEntity
@@ -68,6 +69,8 @@ class ReservationRepositoryImpl(
         val session = sessionReader.current() ?: return AppResult.Failure(AppError.Unauthorized)
         val employeeId = session.employeeId ?: return AppResult.Failure(AppError.NoCompany)
         val companyId = session.companyId ?: return AppResult.Failure(AppError.NoCompany)
+        // FR-08: el mismo UUID en el envío directo y, si no hay red, en la cola ("out-<uuid>")
+        val requestId = Uuid.random().toString()
         val result = safeApiCall {
             api.create(
                 CreateReservationRequestDto(
@@ -75,6 +78,7 @@ class ReservationRepositoryImpl(
                     carroId = vehicleServerId,
                     empleadoSolicitanteId = employeeId,
                     motivo = reason,
+                    solicitudReservaId = requestId,
                 ),
             )
         }
@@ -85,7 +89,7 @@ class ReservationRepositoryImpl(
                 // Sin red: se guarda y se envía sola en cuanto vuelva la conexión
                 outbox.enqueue(
                     OutgoingRequestEntity(
-                        localId = "out-${Uuid.random()}",
+                        localId = "$OUTBOX_ID_PREFIX$requestId",
                         vehicleServerId = vehicleServerId,
                         vehicleTitle = vehicle.title,
                         plates = vehicle.plates,
@@ -260,18 +264,17 @@ class ReservationRepositoryImpl(
         }
 
     override suspend fun approve(reservationId: String): AppResult<Unit> {
-        val employeeId = sessionReader.current()?.employeeId ?: return AppResult.Failure(AppError.NoCompany)
-        val result = safeApiCall { api.approve(reservationId, ApproveReservationRequestDto(empleadoConfirmadorId = employeeId)) }
+        // Solo un empleado puede aprobar (la API toma al confirmador del token)
+        sessionReader.current()?.employeeId ?: return AppResult.Failure(AppError.NoCompany)
+        val result = safeApiCall { api.approve(reservationId, ApproveReservationRequestDto()) }
         // Aceptar rechaza solas las demás pendientes del mismo carro: se vuelve a leer toda la lista
         if (result is AppResult.Success) refreshCompany()
         return result
     }
 
     override suspend fun reject(reservationId: String, reason: String): AppResult<Unit> {
-        val employeeId = sessionReader.current()?.employeeId ?: return AppResult.Failure(AppError.NoCompany)
-        val result = safeApiCall {
-            api.reject(reservationId, RejectReservationRequestDto(empleadoConfirmadorId = employeeId, motivo = reason))
-        }
+        sessionReader.current()?.employeeId ?: return AppResult.Failure(AppError.NoCompany)
+        val result = safeApiCall { api.reject(reservationId, RejectReservationRequestDto(motivo = reason)) }
         if (result is AppResult.Success) refreshCompany()
         return result
     }

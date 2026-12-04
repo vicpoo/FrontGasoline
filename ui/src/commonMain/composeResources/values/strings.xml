@@ -15,7 +15,8 @@
     <string name="error_out_of_range">El valor está fuera del rango permitido.</string>
     <string name="error_required">Este campo es obligatorio.</string>
     <string name="error_server">Ocurrió un error en el servidor. Inténtalo más tarde.</string>
-    <string name="error_unauthorized">Email o contraseña incorrectos.</string>
+    <string name="error_unauthorized">Tu sesión terminó. Vuelve a iniciar sesión.</string>
+    <string name="error_invalid_credentials">Email o contraseña incorrectos.</string>
     <string name="error_unknown">Ocurrió un error inesperado.</string>
     <string name="sync_error">Error al sincronizar</string>
     <string name="sync_pending">Pendiente</string>
@@ -471,7 +472,7 @@
     <string name="reports_period_last_month">Mes pasado</string>
     <string name="reports_period_last_3_months">Últimos 3 meses</string>
     <string name="reports_period_this_year">Este año</string>
-    <string name="reports_period_all_time">Todo</string>
+    <string name="reports_period_last_12_months">Últimos 12 meses</string>
     <string name="reports_period_custom">Elegir fechas</string>
     <string name="reports_custom_range">%1$s – %2$s</string>
     <string name="reports_date_picker_title">Elige el periodo del reporte</string>

@@ -8,6 +8,10 @@ import org.vicpoo.gasolineproject.domain.common.AppResult
 import org.vicpoo.gasolineproject.domain.common.httpCode
 import org.vicpoo.gasolineproject.domain.common.serverMessage
 import org.vicpoo.gasolineproject.domain.common.AppScope
+import org.vicpoo.gasolineproject.data.network.ProblemCodes
+import org.vicpoo.gasolineproject.data.network.hasProblemCode
+import org.vicpoo.gasolineproject.data.network.isPermanentRejection
+import org.vicpoo.gasolineproject.data.network.asUuidOrNull
 import org.vicpoo.gasolineproject.data.network.safeApiCall
 import org.vicpoo.gasolineproject.domain.sync.BackgroundSyncScheduler
 import org.vicpoo.gasolineproject.domain.sync.PendingSyncTask
@@ -30,6 +34,7 @@ import org.vicpoo.gasolineproject.data.triprecording.remote.PuntoRutaRequestDto
 import org.vicpoo.gasolineproject.data.triprecording.remote.ReceiptUpload
 import org.vicpoo.gasolineproject.data.triprecording.remote.SincronizarViajeRequestDto
 import org.vicpoo.gasolineproject.data.triprecording.remote.TripRecordingApi
+import org.vicpoo.gasolineproject.domain.triprecording.SyncLogResult
 import org.vicpoo.gasolineproject.domain.triprecording.TripRecordingSync
 import kotlin.math.round
 
@@ -40,6 +45,8 @@ import kotlin.math.round
 internal class TripUploader(
     private val store: TripRecordingLocalStore,
     private val api: TripRecordingApi,
+    /** Bitácora de "Envíos pendientes": aquí se anota lo que la API ya tenía o no aceptó. */
+    private val log: TripSyncLog? = null,
 ) {
 
     suspend fun create(trip: TripEntity): Step {
@@ -177,15 +184,18 @@ internal class TripUploader(
                 store.updateTrip(trip.localId) { it.copy(closedOnServer = true, syncErrorMessage = null, syncErrorCode = null) }
                 Step.Done
             }
-            is AppResult.Failure -> {
-                // 409 "solo se puede finalizar/interrumpir un viaje en curso": ya estaba cerrado en la API
-                // AppError vive en :domain (otro módulo): no se puede hacer smart cast de result.error
-                if ((result.error as? AppError.Server)?.code == 409) {
+            // FR-01: si se perdió la respuesta, el reintento del MISMO cierre ya responde 200 (la API es idempotente).
+            is AppResult.Failure -> when {
+                // El viaje ya estaba cerrado de otra forma (ej. lo cerró un supervisor): se conserva ese cierre
+                result.error.hasProblemCode(ProblemCodes.TRIP_ALREADY_CLOSED) -> {
                     store.updateTrip(trip.localId) { it.copy(closedOnServer = true, syncErrorMessage = null, syncErrorCode = null) }
+                    val state = (result.error as? AppError.Server)?.problemData?.get("estado")
+                    log?.record(STEP_FINISH, SyncLogResult.OK, alreadyClosedMessage(state))
                     Step.Done
-                } else {
-                    handleTripFailure(trip.localId, result.error)
                 }
+                // Chocó con otra petición al mismo tiempo: se reintenta en la siguiente vuelta
+                !result.error.isPermanentRejection() && !result.error.stopsSync() -> Step.Deferred(result.error)
+                else -> handleTripFailure(trip.localId, result.error)
             }
         }
     }
@@ -208,10 +218,12 @@ internal class TripUploader(
             }
             is AppResult.Failure -> {
                 if (result.error.stopsSync()) return Step.Stop(result.error)
-                if (SyncRejection.isPermanent(result.error.httpCode())) {
+                if (result.error.isPermanentRejection()) {
                     // La API no acepta esta foto (ej. formato o tamaño): no se reintenta siempre.
                     // El viaje ya está cerrado en la API; la foto se puede corregir desde la web.
+                    // Queda anotado en la bitácora para que se sepa que no llegó.
                     store.updateTrip(trip.localId) { it.copy(odometerPhotoSent = true) }
+                    log?.record(STEP_PHOTO, SyncLogResult.REJECTED, PHOTO_NOT_ACCEPTED + result.error.messageOrDefault(), result.error.httpCode())
                     return Step.Done
                 }
                 // Error temporal: se vuelve a intentar en la próxima sincronización
@@ -226,7 +238,13 @@ internal class TripUploader(
         return Step.Rejected
     }
 
+    private fun alreadyClosedMessage(state: String?): String =
+        "El viaje ya estaba cerrado en el servidor" + (state?.let { " ($it)" } ?: "") + "; se conservó ese cierre."
+
     private companion object {
+        const val STEP_FINISH = "Viaje: terminar"
+        const val STEP_PHOTO = "Foto del odómetro"
+        const val PHOTO_NOT_ACCEPTED = "El servidor no aceptó la foto y ya no se reintenta (súbela desde la web): "
         const val MOMENTO_FINAL = "final"
         const val ESTADO_FINALIZADO = "finalizado"
         const val ESTADO_INTERRUMPIDO = "interrumpido"

@@ -104,14 +104,34 @@ class AuthTokenManager(
             throw e
         } catch (e: ResponseException) {
             if (e.response.status == HttpStatusCode.Unauthorized) {
-                endSession()
-                RefreshResult.SessionEnded
+                sessionEndedOrNewerToken(refreshToken, e.problemCode())
             } else {
                 RefreshResult.Unavailable // 429, 5xx...: la sesión sigue
             }
         } catch (e: Exception) {
             RefreshResult.Unavailable // sin red, timeout, respuesta ilegible
         }
+    }
+
+    /**
+     * La API rechazó el refresh token (401). Si la respuesta de una renovación se perdió, la API ya responde
+     * 200 al reintento dentro de la gracia (FR-04), así que un 401 casi siempre es definitivo:
+     * - SESION_INVALIDA / SESION_REVOCADA: la sesión terminó; se pide iniciar sesión.
+     * - SESION_YA_RENOVADA: la API no pudo volver a entregar el token vigente. Solo se conserva la sesión si
+     *   el teléfono ya guardó un refresh más reciente que el que mandó; si no, no hay con qué seguir y se
+     *   cierra AHORA. Reintentar con el mismo token pasada la gracia haría que la API lo tome como robo.
+     * Llamar SOLO con el candado tomado.
+     */
+    private suspend fun sessionEndedOrNewerToken(sentRefreshToken: String, code: String?): RefreshResult {
+        if (code == ProblemCodes.SESSION_ALREADY_RENEWED) {
+            val stored = store.read()
+            if (stored?.refreshToken != null && stored.refreshToken != sentRefreshToken) {
+                return RefreshResult.Renewed(stored.accessToken)
+            }
+        }
+        AppLog.w("Sesion", "Refresh rechazado: ${code ?: "sin código"}")
+        endSession()
+        return RefreshResult.SessionEnded
     }
 
     /** Llamar SOLO con el candado tomado. */

@@ -2,7 +2,8 @@ package org.vicpoo.gasolineproject.domain.reports
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 /** Rangos de fechas de cada periodo del reporte. */
 class ReportPeriodsTest {
@@ -45,7 +46,17 @@ class ReportPeriodsTest {
         assertEquals(DateRange("2026-01-01", "2026-10-28"), ReportPeriods.rangeOf(ReportPeriod.THIS_YEAR, today))
 
     @Test
-    fun todo_noTieneLimites() = assertNull(ReportPeriods.rangeOf(ReportPeriod.ALL_TIME, today))
+    fun ultimos12Meses_elMesActualYLos11Anteriores() =
+        assertEquals(DateRange("2025-11-01", "2026-10-28"), ReportPeriods.rangeOf(ReportPeriod.LAST_12_MONTHS, today))
+
+    @Test
+    fun ultimos12Meses_nuncaPasaDe366Dias() {
+        // El peor caso: hoy es el último día de un mes (12 meses completos)
+        val range = assertNotNull(ReportPeriods.rangeOf(ReportPeriod.LAST_12_MONTHS, "2028-02-29T08:00:00Z"))
+        assertEquals(DateRange("2027-03-01", "2028-02-29"), range)
+        val days = (ReportPeriods.utcMillisOf(range.to)!! - ReportPeriods.utcMillisOf(range.from)!!) / 86_400_000L + 1
+        assertTrue(days <= 366, "$days días")
+    }
 
     @Test
     fun personalizado_usaLasFechasElegidas() = assertEquals(

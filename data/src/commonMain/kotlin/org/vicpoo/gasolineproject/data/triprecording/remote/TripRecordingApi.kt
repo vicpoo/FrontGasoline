@@ -163,13 +163,23 @@ data class PuntoRutaRequestDto(
 @Serializable
 data class LotePuntosRutaRequestDto(val puntos: List<PuntoRutaRequestDto>)
 
-/** LotePuntosRutaResultadoDto: el mismo lote se puede reenviar sin duplicar puntos. */
+/**
+ * LotePuntosRutaResultadoDto: el mismo lote se puede reenviar sin duplicar puntos.
+ * recibidos = insertados + duplicados + enPausa + fueraDeVentana.
+ */
 @Serializable
 data class LotePuntosRutaResultadoDto(
     val viajeId: String,
     val recibidos: Int = 0,
     val insertados: Int = 0,
     val duplicados: Int = 0,
+    /** Puntos que caían dentro de una pausa del viaje (la API los ignora a propósito). */
+    val enPausa: Int = 0,
+    /**
+     * H-03: puntos con hora fuera del periodo del viaje (más de 5 min antes del inicio o después del fin).
+     * La API guarda los demás y descarta solo estos (antes rechazaba el lote completo).
+     */
+    val fueraDeVentana: Int = 0,
 )
 
 /** CargaCombustibleDto (respuesta de POST / PUT /api/cargas-combustible). */

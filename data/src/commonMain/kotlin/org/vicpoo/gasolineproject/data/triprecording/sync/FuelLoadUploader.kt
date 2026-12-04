@@ -8,6 +8,9 @@ import org.vicpoo.gasolineproject.domain.common.AppResult
 import org.vicpoo.gasolineproject.domain.common.httpCode
 import org.vicpoo.gasolineproject.domain.common.serverMessage
 import org.vicpoo.gasolineproject.domain.common.AppScope
+import org.vicpoo.gasolineproject.data.network.ProblemCodes
+import org.vicpoo.gasolineproject.data.network.hasProblemCode
+import org.vicpoo.gasolineproject.data.network.asUuidOrNull
 import org.vicpoo.gasolineproject.data.network.safeApiCall
 import org.vicpoo.gasolineproject.domain.sync.BackgroundSyncScheduler
 import org.vicpoo.gasolineproject.domain.sync.PendingSyncTask
@@ -127,6 +130,8 @@ internal class FuelLoadUploader(
 
     private suspend fun handleFuelFailure(localId: String, error: AppError): Step {
         if (error.stopsSync()) return Step.Stop(error)
+        // 409 MODIFICADO_POR_OTRO: chocó con otra corrección al mismo tiempo; no es culpa del dato, se reintenta
+        if (error.hasProblemCode(ProblemCodes.MODIFIED_BY_OTHER)) return Step.Deferred(error)
         return markFuelError(localId, error.messageOrDefault(), error.httpCode())
     }
 

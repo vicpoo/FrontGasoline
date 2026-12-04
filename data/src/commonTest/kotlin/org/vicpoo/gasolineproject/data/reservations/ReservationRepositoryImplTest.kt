@@ -266,7 +266,7 @@ class ReservationRepositoryImplTest {
     }
 
     @Test
-    fun aceptar_mandaQuienConfirma_yVuelveALeerLaLista() = runTest {
+    fun aceptar_noMandaQuienConfirma_yVuelveALeerLaLista() = runTest {
         api.handler = { request ->
             request.recordBody()
             when {
@@ -280,7 +280,8 @@ class ReservationRepositoryImplTest {
 
         assertEquals(AppResult.Success(Unit), result)
         assertEquals("POST solicitudes-reserva/r1/aprobar", api.requests.first())
-        assertTrue(sentBodies.single().contains("\"empleadoConfirmadorId\":\"emp-1\""))
+        // La API toma al confirmador del token e ignora este campo (se retira en la 3.0.0)
+        assertFalse(sentBodies.single().contains("empleadoConfirmadorId"), sentBodies.single())
         assertEquals(ReservationStatus.APPROVED, repository.observeCompany().first().single().status)
     }
 
@@ -299,6 +300,7 @@ class ReservationRepositoryImplTest {
 
         assertEquals("POST solicitudes-reserva/r1/rechazar", api.requests.first())
         assertTrue(sentBodies.single().contains("\"motivo\":\"No hay carros\""))
+        assertFalse(sentBodies.single().contains("empleadoConfirmadorId"), sentBodies.single())
     }
 
     @Test

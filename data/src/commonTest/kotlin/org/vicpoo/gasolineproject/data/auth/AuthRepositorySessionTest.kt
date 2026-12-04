@@ -25,6 +25,7 @@ import org.vicpoo.gasolineproject.testing.respondJson
 import org.vicpoo.gasolineproject.testing.respondProblem
 import org.vicpoo.gasolineproject.testing.testJson
 import org.vicpoo.gasolineproject.testing.testSession
+import org.vicpoo.gasolineproject.domain.common.AppError
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -116,9 +117,11 @@ class AuthRepositorySessionTest {
     fun loginDeOtraCuentaConContrasenaIncorrecta_noBorraNada() = runTest {
         server.handler = { respondProblem(HttpStatusCode.Unauthorized, "Credenciales incorrectas") }
 
-        repository.login("otra@empresa.com", "mala", clearLocalData = true)
+        val result = repository.login("otra@empresa.com", "mala", clearLocalData = true)
 
         assertEquals(emptyList(), listenerCalls)
+        // FR-28: en el login un 401 es "contraseña incorrecta", no "la sesión terminó"
+        assertEquals(AppResult.Failure(AppError.InvalidCredentials), result)
     }
 
     @Test

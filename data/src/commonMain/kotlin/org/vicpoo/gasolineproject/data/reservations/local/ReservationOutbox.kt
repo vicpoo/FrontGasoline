@@ -7,6 +7,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import org.vicpoo.gasolineproject.data.local.LocalDocumentCache
 
+/** Las solicitudes en cola se guardan como "out-<uuid>": el uuid es el solicitudReservaId que se manda (FR-08). */
+internal const val OUTBOX_ID_PREFIX = "out-"
+
 /** Solicitud de carro hecha sin conexión, esperando a enviarse. */
 @Serializable
 data class OutgoingRequestEntity(

@@ -178,10 +178,14 @@ internal fun SectionSheet(
                 )
             }
             VehicleFormSection.SPECS -> {
-                FormField(
-                    state, onEvent, VehicleField.MILEAGE, Res.string.vehicle_field_mileage_initial, Res.string.vehicle_hint_mileage,
-                    keyboardType = KeyboardType.Number, suffix = km,
-                )
+                // El kilometraje solo se captura al dar de alta el carro. Después lo avanza cada viaje al
+                // terminarlo (el odómetro se registra ahí); editarlo aquí mandaría un valor viejo a la API.
+                if (!state.isEdit) {
+                    FormField(
+                        state, onEvent, VehicleField.MILEAGE, Res.string.vehicle_field_mileage_initial, Res.string.vehicle_hint_mileage,
+                        keyboardType = KeyboardType.Number, suffix = km,
+                    )
+                }
                 FormField(
                     state, onEvent, VehicleField.TANK, Res.string.vehicle_field_tank, Res.string.vehicle_hint_tank,
                     keyboardType = KeyboardType.Decimal, suffix = liters, imeAction = ImeAction.Done,

@@ -21,6 +21,11 @@ data class CreateReservationRequestDto(
     val carroId: String,
     val empleadoSolicitanteId: String,
     val motivo: String,
+    /**
+     * FR-08: el UUID que generó el teléfono. Si la respuesta se pierde y se reenvía, la API regresa la misma
+     * solicitud en lugar de "ya tienes una solicitud pendiente para este carro". Null = no se manda.
+     */
+    val solicitudReservaId: String? = null,
 )
 
 /** EmpleadoResumenDto: nombre y foto (tarjeta "Solicitud de ..."). */
@@ -103,17 +108,19 @@ data class ReservationDetailDto(
     val motivoResolucion: String? = null,
 )
 
-/** AprobarSolicitudReservaRequest (POST /api/solicitudes-reserva/{id}/aprobar). */
+/**
+ * AprobarSolicitudReservaRequest (POST /api/solicitudes-reserva/{id}/aprobar).
+ * El confirmador es siempre el empleado del token: la API ignora empleadoConfirmadorId y lo retira en la
+ * versión 3.0.0 (H-21), así que ya no se manda.
+ */
 @Serializable
 data class ApproveReservationRequestDto(
-    val empleadoConfirmadorId: String,
     val motivo: String? = null,
 )
 
 /** RechazarSolicitudReservaRequest (POST /api/solicitudes-reserva/{id}/rechazar). El motivo es obligatorio. */
 @Serializable
 data class RejectReservationRequestDto(
-    val empleadoConfirmadorId: String,
     val motivo: String,
 )
 

@@ -1,6 +1,7 @@
 package org.vicpoo.gasolineproject.data.triprecording.sync
 
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import kotlinx.coroutines.test.runTest
 import org.vicpoo.gasolineproject.data.local.LocalDocumentCache
 import org.vicpoo.gasolineproject.data.triprecording.local.AssignedVehicleEntity
@@ -100,6 +101,55 @@ class RoutePointsUploaderTest {
         assertEquals(2, saved().pointsSent)
         assertEquals(0, saved().pointsDiscarded)
         assertEquals(listOf("POST viajes/v-1/puntos-ruta", "POST viajes/v-1/puntos-ruta"), api.requests)
+    }
+
+    @Test
+    fun loteConPuntosFueraDeVentana_seGuardanLosDemas_ySeCuentanLosDescartados() = runTest {
+        // H-03: la API acepta el lote parcialmente y dice cuántos quedaron fuera del periodo del viaje
+        seedTwoPoints()
+        api.handler = { respondJson("""{"viajeId":"v-1","recibidos":2,"insertados":1,"fueraDeVentana":1}""") }
+
+        val step = uploader.send(saved(), serverId = "v-1")
+
+        assertEquals(Step.Done, step)
+        assertEquals(2, saved().pointsSent)
+        assertEquals(1, saved().pointsDiscarded)
+        assertEquals(1, api.requests.size)
+    }
+
+    @Test
+    fun loteRechazado400_seParteEnMitades_ySoloSeDescartaElPuntoInvalido() = runTest {
+        // FR-03: antes un punto malo se llevaba todo el lote
+        store.update { it.copy(trips = listOf(trip)) }
+        listOf("08:01", "08:02", "08:03", "08:04").forEach { minute ->
+            store.appendPoint("trip-1", TrackPointEntity(lat = 16.75, lng = -93.11, t = "2026-10-20T$minute:00-06:00"))
+        }
+        api.handler = { request ->
+            val body = (request.body as TextContent).text
+            if (body.contains("08:03:00")) {
+                respondProblem(HttpStatusCode.BadRequest, "Coordenadas inválidas.", "VALIDACION")
+            } else {
+                respondJson("""{"viajeId":"v-1"}""")
+            }
+        }
+
+        val step = uploader.send(saved(), serverId = "v-1")
+
+        assertEquals(Step.Done, step)
+        assertEquals(4, saved().pointsSent)
+        assertEquals(1, saved().pointsDiscarded)
+    }
+
+    @Test
+    fun lote409ModificadoPorOtro_esTemporal_noSeDescarta() = runTest {
+        seedTwoPoints()
+        api.handler = { respondProblem(HttpStatusCode.Conflict, "Otra petición cambió el viaje.", "MODIFICADO_POR_OTRO") }
+
+        val step = uploader.send(saved(), serverId = "v-1")
+
+        assertIs<Step.Deferred>(step)
+        assertEquals(0, saved().pointsSent)
+        assertEquals(0, saved().pointsDiscarded)
     }
 
     @Test

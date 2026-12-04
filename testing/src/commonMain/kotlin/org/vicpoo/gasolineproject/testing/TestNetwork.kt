@@ -66,6 +66,20 @@ fun MockRequestHandleScope.respondJson(body: String, status: HttpStatusCode = Ht
 fun MockRequestHandleScope.respondProblem(status: HttpStatusCode, detail: String): HttpResponseData =
     respondJson("""{"status":${status.value},"title":"Error","detail":"$detail"}""", status)
 
+/**
+ * ProblemDetails como lo manda APIGasoline: siempre con "codigo" y, en algunos 409, datos para decidir qué
+ * hacer (ej. "estado" de VIAJE_YA_CERRADO). Los datos van como texto.
+ */
+fun MockRequestHandleScope.respondProblem(
+    status: HttpStatusCode,
+    detail: String,
+    codigo: String,
+    vararg data: Pair<String, String>,
+): HttpResponseData {
+    val extra = data.joinToString("") { (key, value) -> ""","$key":"$value"""" }
+    return respondJson("""{"status":${status.value},"title":"Error","detail":"$detail","codigo":"$codigo"$extra}""", status)
+}
+
 /** Simula que no hay red (safeApiCall lo convierte en AppError.NoConnection). */
 fun noConnection(): Nothing = throw IOException("Sin red (prueba)")
 

@@ -23,6 +23,7 @@ import org.vicpoo.gasolineproject.testing.FakeSessionReader
 import org.vicpoo.gasolineproject.testing.TestStorage
 import org.vicpoo.gasolineproject.testing.noConnection
 import org.vicpoo.gasolineproject.testing.respondJson
+import org.vicpoo.gasolineproject.testing.respondProblem
 import org.vicpoo.gasolineproject.testing.testJson
 import org.vicpoo.gasolineproject.testing.testSession
 import kotlin.test.Test
@@ -246,5 +247,25 @@ class TripsRepositoryImplTest {
         val t1 = repository.observeTrip("t1").first()
         assertEquals(1, t1?.fuelLoads?.size)
         assertEquals(2, t1?.route?.size)
+    }
+
+    @Test
+    fun sinPermisoParaElDetalle403_noSeVuelveAPedirEnLaMismaActualizacion() = runTest {
+        // FR-26: con solo viaje.ver_propios la API responde 403 a las cargas y a la ruta
+        serve(list(tripJson("t1")), total = 1)
+        repository.refresh()
+        api.handler = { request ->
+            when {
+                request.path == "cargas-combustible" || request.path.endsWith("/ruta-procesada/mapa") ->
+                    respondProblem(HttpStatusCode.Forbidden, "No tienes permiso.", "ACCESO_DENEGADO")
+                else -> error("Ruta inesperada: ${request.path}")
+            }
+        }
+
+        val first = repository.loadDetails(listOf("t1"))
+        repository.loadDetails(listOf("t1"))
+
+        assertEquals(AppResult.Success(Unit), first)
+        assertEquals(1, api.requests.count { it == "GET cargas-combustible" }, "El 403 no se repite")
     }
 }

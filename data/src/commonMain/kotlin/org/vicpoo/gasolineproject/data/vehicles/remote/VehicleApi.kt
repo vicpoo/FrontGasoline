@@ -55,6 +55,11 @@ data class CarroRequestDto(
      * reciente que el último cambio guardado del carro; si no, responde 409 CAMBIO_MAS_RECIENTE.
      */
     val fechaEdicion: String? = null,
+    /**
+     * Solo al crear (FR-08): el UUID que generó el teléfono. Si la respuesta se pierde y se reenvía, la API
+     * regresa el mismo carro en lugar de responder "ya existe un carro con esas placas". Null = no se manda.
+     */
+    val carroId: String? = null,
 )
 
 /** Fuente remota de vehículos (CarrosController). */

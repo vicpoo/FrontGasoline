@@ -32,6 +32,7 @@ import org.vicpoo.gasolineproject.testing.respondProblem
 import org.vicpoo.gasolineproject.testing.testJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -620,5 +621,114 @@ class TripRecordingSyncerTest {
 
         assertEquals(AppResult.Success(Unit), perAccount.sync())
         assertEquals(1, store.current().trips.size)
+    }
+
+    // ---------------- Contrato de la API con códigos (FR-01, FR-03) ----------------
+
+    private fun loggedSyncer(log: TripSyncLog) = TripRecordingSyncer(
+        store = store,
+        api = KtorTripRecordingApi(api.client),
+        appScope = AppScope(CoroutineScope(StandardTestDispatcher())),
+        scheduler = scheduler,
+        log = log,
+    )
+
+    private fun syncLog() = TripSyncLog(
+        LocalDocumentCache(
+            storage.database, storage.fileSystem, storage.directories, "trip_sync_log.json", SyncLogSnapshot.serializer(), testJson, SyncLogSnapshot(),
+        ),
+        FixedClock,
+    )
+
+    @Test
+    fun finalizar409ViajeYaCerrado_seDaPorCerrado_yElViajeSeLimpia() = runTest {
+        // FR-01: lo cerró un supervisor (o un cierre anterior con otros datos): no se queda atorado
+        val log = syncLog()
+        seed(trip(running = false).copy(serverId = "v-1"))
+        api.handler = { request ->
+            when (request.url.encodedPath.removePrefix("/api/")) {
+                "viajes/v-1/finalizar" -> respondProblem(
+                    HttpStatusCode.Conflict, "Solo se puede finalizar un viaje en curso.", "VIAJE_YA_CERRADO", "estado" to "interrumpido",
+                )
+                else -> error("Petición inesperada: ${request.url.encodedPath}")
+            }
+        }
+
+        val result = loggedSyncer(log).sync()
+
+        assertEquals(AppResult.Success(Unit), result)
+        assertTrue(store.current().trips.isEmpty(), "Todo llegó: el viaje se borra del teléfono")
+        assertTrue(log.entries.first().any { it.message?.contains("ya estaba cerrado") == true })
+    }
+
+    @Test
+    fun finalizar409ModificadoPorOtro_esTemporal_noBloqueaYSeReintenta() = runTest {
+        seed(trip(running = false).copy(serverId = "v-1"))
+        var conflict = true
+        api.handler = {
+            if (conflict) {
+                respondProblem(HttpStatusCode.Conflict, "Otro usuario modificó el viaje.", "MODIFICADO_POR_OTRO")
+            } else {
+                respondJson("""{"viajeId":"v-1","estado":"finalizado"}""")
+            }
+        }
+
+        syncer.sync()
+
+        val saved = assertNotNull(savedTrip())
+        assertFalse(saved.closedOnServer)
+        assertNull(saved.syncErrorCode, "No queda como rechazo definitivo")
+
+        conflict = false
+        syncer.sync()
+
+        assertTrue(store.current().trips.isEmpty())
+    }
+
+    @Test
+    fun pausa409YaEnPausa_seDaPorEnviada_sinAnotarRechazo() = runTest {
+        val log = syncLog()
+        seed(tripWithPause())
+        api.handler = { request ->
+            when (request.url.encodedPath.removePrefix("/api/")) {
+                "viajes/v-1/pausar" -> respondProblem(HttpStatusCode.Conflict, "El viaje ya está en pausa.", "YA_EN_PAUSA")
+                else -> respondJson("""{"viajeId":"v-1","estado":"finalizado"}""")
+            }
+        }
+
+        loggedSyncer(log).sync()
+
+        assertEquals(
+            listOf("POST viajes/v-1/pausar", "POST viajes/v-1/reanudar", "POST viajes/v-1/finalizar"),
+            api.requests,
+        )
+        assertTrue(log.entries.first().none { it.result == SyncLogResult.REJECTED })
+    }
+
+    @Test
+    fun pausa409ViajeNoEnCurso_seDaPorEnviada_peroQuedaEnLaBitacora() = runTest {
+        // Un supervisor cerró el viaje: la pausa ya no se puede registrar, pero el viaje no se atora
+        val log = syncLog()
+        seed(tripWithPause())
+        api.handler = { request ->
+            when (request.url.encodedPath.removePrefix("/api/")) {
+                "viajes/v-1/pausar" -> respondProblem(
+                    HttpStatusCode.Conflict, "El viaje ya no está en curso.", "VIAJE_NO_EN_CURSO", "estado" to "finalizado",
+                )
+                "viajes/v-1/reanudar" -> respondProblem(
+                    HttpStatusCode.Conflict, "El viaje ya no está en curso.", "VIAJE_NO_EN_CURSO", "estado" to "finalizado",
+                )
+                else -> respondProblem(
+                    HttpStatusCode.Conflict, "Solo se puede finalizar un viaje en curso.", "VIAJE_YA_CERRADO", "estado" to "finalizado",
+                )
+            }
+        }
+
+        loggedSyncer(log).sync()
+
+        val rejected = log.entries.first().filter { it.result == SyncLogResult.REJECTED }
+        assertEquals(2, rejected.size, rejected.toString())
+        assertTrue(rejected.all { it.message?.contains("El viaje ya no está en curso.") == true })
+        assertTrue(store.current().trips.isEmpty())
     }
 }

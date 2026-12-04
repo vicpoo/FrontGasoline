@@ -9,7 +9,12 @@ sealed interface AppResult<out T> {
 /** Errores de la app. La UI los traduce a texto con AppError.asText(). */
 sealed interface AppError {
     data object NoConnection : AppError
+
+    /** La sesión terminó (la API rechazó el token y también el refresh token): hay que volver a iniciar sesión. */
     data object Unauthorized : AppError
+
+    /** FR-28: el login respondió 401 (correo o contraseña incorrectos). Fuera del login un 401 es [Unauthorized]. */
+    data object InvalidCredentials : AppError
 
     /** 403. message = "detail" del ProblemDetails de la API (ej. "El usuario está inactivo."). */
     data class Forbidden(val message: String? = null) : AppError
@@ -67,7 +72,7 @@ fun AppError.serverMessage(): String? = when (this) {
 
 /** Código HTTP equivalente (para depurar errores de sincronización). */
 fun AppError.httpCode(): Int? = when (this) {
-    AppError.Unauthorized -> 401
+    AppError.Unauthorized, AppError.InvalidCredentials -> 401
     is AppError.Forbidden -> 403
     AppError.NotFound -> 404
     is AppError.Server -> code

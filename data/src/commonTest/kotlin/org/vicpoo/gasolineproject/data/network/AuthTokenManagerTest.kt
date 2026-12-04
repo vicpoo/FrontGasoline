@@ -181,4 +181,42 @@ class AuthTokenManagerTest {
 
         assertNull(store.tokens)
     }
+
+    @Test
+    fun refreshRevocado_conCodigo_cierraLaSesion() = runTest {
+        refreshResponse = { respondProblem(HttpStatusCode.Unauthorized, "La sesión se cerró.", "SESION_REVOCADA") }
+
+        val result = manager.refreshAfterUnauthorized("jwt-viejo")
+
+        assertIs<RefreshResult.SessionEnded>(result)
+        assertNull(store.tokens)
+        assertNull(sessions.state.value)
+    }
+
+    @Test
+    fun sesionYaRenovada_sinUnRefreshMasNuevo_cierraLaSesion() = runTest {
+        // La API no pudo volver a entregar el token vigente: reintentar con el mismo pasada la gracia
+        // haría que lo tome como robo, así que se pide iniciar sesión ya
+        refreshResponse = { respondProblem(HttpStatusCode.Unauthorized, "La sesión ya se renovó.", "SESION_YA_RENOVADA") }
+
+        val result = manager.refreshAfterUnauthorized("jwt-viejo")
+
+        assertIs<RefreshResult.SessionEnded>(result)
+        assertNull(sessions.state.value)
+    }
+
+    @Test
+    fun sesionYaRenovada_conUnRefreshMasNuevoGuardado_seUsaEseYNoCierraLaSesion() = runTest {
+        refreshResponse = {
+            // Otra renovación guardó un par nuevo mientras esta iba en camino
+            store.write(oldTokens.copy(accessToken = "jwt-otro", refreshToken = "refresh-otro"))
+            respondProblem(HttpStatusCode.Unauthorized, "La sesión ya se renovó.", "SESION_YA_RENOVADA")
+        }
+
+        val result = manager.refreshAfterUnauthorized("jwt-viejo")
+
+        assertEquals(RefreshResult.Renewed("jwt-otro"), result)
+        assertNotNull(sessions.state.value)
+        assertEquals("refresh-otro", store.tokens?.refreshToken)
+    }
 }

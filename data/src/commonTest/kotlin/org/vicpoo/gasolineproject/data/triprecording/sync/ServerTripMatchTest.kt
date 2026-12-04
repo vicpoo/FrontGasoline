@@ -1,6 +1,7 @@
 package org.vicpoo.gasolineproject.data.triprecording.sync
 
 import kotlinx.datetime.TimeZone
+import org.vicpoo.gasolineproject.data.network.asUuidOrNull
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
