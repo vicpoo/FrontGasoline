@@ -42,6 +42,13 @@ interface VehicleLocalDataSource {
     suspend fun getAll(): List<VehicleEntity>
     suspend fun get(localId: String): VehicleEntity?
     suspend fun upsert(entity: VehicleEntity)
+
+    /**
+     * Cambia un vehículo de forma atómica: lee el que está guardado AHORA y guarda lo que regrese [transform].
+     * Regresa lo guardado, o null si ya no existe. Así la sincronización no pisa una edición que el usuario
+     * guardó mientras se mandaba la anterior (FR-11).
+     */
+    suspend fun update(localId: String, transform: (VehicleEntity) -> VehicleEntity): VehicleEntity?
     suspend fun remove(localId: String)
 
     /** Reemplaza los vehículos sincronizados con los de la API, respetando los pendientes. */
@@ -107,6 +114,19 @@ class SqlVehicleLocalDataSource(
     override suspend fun upsert(entity: VehicleEntity) {
         ready()
         mutex.withLock { database.use { insert(entity) } }
+    }
+
+    override suspend fun update(localId: String, transform: (VehicleEntity) -> VehicleEntity): VehicleEntity? {
+        ready()
+        return mutex.withLock {
+            database.use {
+                vehicleQueries.transactionWithResult {
+                    val current = vehicleQueries.selectById(localId).executeAsOneOrNull()?.let { decode(it) }
+                        ?: return@transactionWithResult null
+                    transform(current).also { insert(it) }
+                }
+            }
+        }
     }
 
     override suspend fun remove(localId: String) {

@@ -1,5 +1,6 @@
 package org.vicpoo.gasolineproject.data.vehicles.sync
 
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.test.runTest
@@ -167,11 +168,13 @@ class VehicleSyncerTest {
     @Test
     fun otroCelularGuardoUnCambioMasReciente_seConservaElDelServidor_yNoSeReintenta() = runTest {
         local.upsert(editedOffline)
-        api.handler = {
-            respondJson(
-                """{"status":409,"title":"Conflict","detail":"Hay un cambio más reciente","codigo":"CAMBIO_MAS_RECIENTE"}""",
-                HttpStatusCode.Conflict,
-            )
+        api.handler = { request ->
+            if (request.method == HttpMethod.Get) {
+                // FR-12: se pide la versión del servidor para no seguir mostrando el cambio descartado
+                respondJson(carroCreado.replace("\"Nissan\"", "\"Toyota\""))
+            } else {
+                respondProblem(HttpStatusCode.Conflict, "Hay un cambio más reciente", "CAMBIO_MAS_RECIENTE")
+            }
         }
 
         val result = syncer.syncPending()
@@ -179,12 +182,87 @@ class VehicleSyncerTest {
         assertEquals(AppResult.Success(Unit), result)
         val saved = assertNotNull(local.get("loc-1"))
         assertEquals(SyncState.SYNCED, saved.syncState)
-        assertNull(saved.lastSyncErrorCode, "No es un error que el usuario deba corregir")
+        assertEquals("Toyota", saved.brand, "Se ve la versión del servidor")
+        // Con código para que la pantalla muestre el aviso; SYNCED, así que no cuenta como pendiente
+        assertEquals(NEWER_CHANGE_NOTICE_CODE, saved.lastSyncErrorCode)
         assertEquals(NEWER_CHANGE_MESSAGE, saved.lastSyncErrorMessage)
         assertEquals(0, syncer.pendingCount())
 
         syncer.syncPending()
-        assertEquals(1, api.requests.size, "Ya no se reenvía")
+        assertEquals(listOf("PUT carros/srv-1", "GET carros/srv-1"), api.requests, "Ya no se reenvía")
+    }
+
+    @Test
+    fun cambioMasRecienteSinRed_paraLaVersionDelServidor_igualSeVeElAviso() = runTest {
+        local.upsert(editedOffline)
+        api.handler = { request ->
+            if (request.method == HttpMethod.Get) noConnection()
+            respondProblem(HttpStatusCode.Conflict, "Hay un cambio más reciente", "CAMBIO_MAS_RECIENTE")
+        }
+
+        syncer.syncPending()
+
+        val saved = assertNotNull(local.get("loc-1"))
+        assertEquals(SyncState.SYNCED, saved.syncState)
+        assertEquals(NEWER_CHANGE_MESSAGE, saved.lastSyncErrorMessage)
+    }
+
+    // ---------------- FR-10 y FR-11 ----------------
+
+    @Test
+    fun borradoPendiente_503_noSeRestaura_ySeReintenta() = runTest {
+        local.upsert(pending(serverId = "srv-1", state = SyncState.PENDING_DELETE))
+        api.handler = { respondProblem(HttpStatusCode.ServiceUnavailable, "Mantenimiento", "REINTENTAR") }
+
+        syncer.syncPending()
+        assertEquals(SyncState.PENDING_DELETE, assertNotNull(local.get("loc-1")).syncState, "Sigue esperando a borrarse")
+
+        api.handler = { respondJson("{}") }
+        syncer.syncPending()
+
+        assertNull(local.get("loc-1"))
+        assertEquals(listOf("DELETE carros/srv-1", "DELETE carros/srv-1"), api.requests)
+    }
+
+    @Test
+    fun editadoMientrasSeCreaba_seLigaAlCarroCreado_yLaEdicionSeMandaDespues() = runTest {
+        local.upsert(pending())
+        api.handler = { request ->
+            if (request.method == HttpMethod.Post) {
+                // El usuario guarda otro color justo mientras viaja la creación
+                local.upsert(pending().copy(color = "Rojo", editedAt = "2026-11-23T10:05:00-06:00"))
+                respondJson(carroCreado, HttpStatusCode.Created)
+            } else {
+                respondJson(carroCreado)
+            }
+        }
+
+        syncer.syncPending()
+
+        val afterCreate = assertNotNull(local.get("loc-1"))
+        assertEquals("srv-1", afterCreate.serverId)
+        assertEquals("Rojo", afterCreate.color, "La edición no se pierde")
+        assertEquals(SyncState.PENDING_UPDATE, afterCreate.syncState)
+
+        syncer.syncPending()
+
+        assertEquals(listOf("POST carros", "PUT carros/srv-1"), api.requests)
+        assertEquals(SyncState.SYNCED, assertNotNull(local.get("loc-1")).syncState)
+    }
+
+    @Test
+    fun editadoMientrasSeEditaba_sigueComoPendiente() = runTest {
+        local.upsert(editedOffline)
+        api.handler = {
+            local.upsert(editedOffline.copy(color = "Azul", editedAt = "2026-11-23T10:05:00-06:00"))
+            respondJson(carroCreado)
+        }
+
+        syncer.syncPending()
+
+        val saved = assertNotNull(local.get("loc-1"))
+        assertEquals("Azul", saved.color)
+        assertEquals(SyncState.PENDING_UPDATE, saved.syncState)
     }
 
     @Test

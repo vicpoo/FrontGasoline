@@ -9,6 +9,7 @@ import org.vicpoo.gasolineproject.domain.common.httpCode
 import org.vicpoo.gasolineproject.domain.common.serverMessage
 import org.vicpoo.gasolineproject.data.network.ProblemCodes
 import org.vicpoo.gasolineproject.data.network.asUuidOrNull
+import org.vicpoo.gasolineproject.data.network.isPermanentRejection
 import org.vicpoo.gasolineproject.data.network.safeApiCall
 import org.vicpoo.gasolineproject.domain.sync.BackgroundSyncScheduler
 import org.vicpoo.gasolineproject.domain.sync.PendingSyncKind
@@ -17,6 +18,7 @@ import org.vicpoo.gasolineproject.domain.sync.SyncRejection
 import org.vicpoo.gasolineproject.domain.sync.stopsSync
 import org.vicpoo.gasolineproject.data.vehicles.local.VehicleEntity
 import org.vicpoo.gasolineproject.data.vehicles.local.VehicleLocalDataSource
+import org.vicpoo.gasolineproject.data.vehicles.mapper.toEntity
 import org.vicpoo.gasolineproject.data.vehicles.mapper.toRequest
 import org.vicpoo.gasolineproject.data.vehicles.remote.CarroDto
 import org.vicpoo.gasolineproject.data.vehicles.remote.VehicleApi
@@ -75,20 +77,48 @@ class VehicleSyncer(
             is AppResult.Failure -> return created
             is AppResult.Success -> created.data
         }
-        val synced = entity.applyServer(dto).copy(syncState = SyncState.SYNCED)
-        local.upsert(synced)
-        return pushPhoto(synced)
+        var changedMeanwhile = false
+        val saved = local.update(entity.localId) { current ->
+            changedMeanwhile = current.changedSince(entity)
+            if (changedMeanwhile) {
+                // FR-11: el usuario lo editó o lo borró mientras se creaba: se liga al carro creado y el cambio
+                // nuevo se manda en la siguiente vuelta (como edición, o como borrado)
+                current.copy(
+                    serverId = dto.carroId,
+                    companyId = dto.empresaId,
+                    syncState = if (current.syncState == SyncState.PENDING_DELETE) SyncState.PENDING_DELETE else SyncState.PENDING_UPDATE,
+                    lastSyncErrorCode = null,
+                    lastSyncErrorMessage = null,
+                )
+            } else {
+                current.applyServer(dto).copy(syncState = SyncState.SYNCED)
+            }
+        }
+        if (saved == null) {
+            // Lo borraron del teléfono mientras se creaba: ya existe en la API, así que se borra allá también
+            local.upsert(entity.applyServer(dto).copy(syncState = SyncState.PENDING_DELETE))
+            return AppResult.Success(Unit)
+        }
+        return if (changedMeanwhile) AppResult.Success(Unit) else pushPhoto(saved)
     }
 
     private suspend fun pushUpdate(entity: VehicleEntity): AppResult<Unit> {
         val serverId = entity.serverId ?: return pushCreate(entity)
         val dto = when (val updated = safeApiCall { api.update(serverId, entity.toRequest()) }) {
-            is AppResult.Failure -> return if (updated.error.isNewerChangeOnServer()) keepServerVersion(entity) else updated
+            is AppResult.Failure -> return if (updated.error.isNewerChangeOnServer()) keepServerVersion(entity, serverId) else updated
             is AppResult.Success -> updated.data
         }
-        val synced = entity.applyServer(dto, keepPhotoUrl = entity.photoPendingDelete).copy(syncState = SyncState.SYNCED)
-        local.upsert(synced)
-        return pushPhoto(synced)
+        var changedMeanwhile = false
+        val saved = local.update(entity.localId) { current ->
+            changedMeanwhile = current.changedSince(entity)
+            if (changedMeanwhile) {
+                // FR-11: otra edición (o un borrado) llegó mientras se mandaba esta: sigue pendiente
+                current.copy(lastSyncErrorCode = null, lastSyncErrorMessage = null)
+            } else {
+                current.applyServer(dto, keepPhotoUrl = current.photoPendingDelete).copy(syncState = SyncState.SYNCED)
+            }
+        } ?: return AppResult.Success(Unit)
+        return if (changedMeanwhile) AppResult.Success(Unit) else pushPhoto(saved)
     }
 
     private suspend fun pushDelete(entity: VehicleEntity): AppResult<Unit> {
@@ -98,6 +128,9 @@ class VehicleSyncer(
             // 404 = ya no existe en el servidor: igual se borra localmente
             if (deleted is AppResult.Failure && deleted.error != AppError.NotFound) {
                 if (deleted.error == AppError.NoConnection || deleted.error == AppError.Unauthorized) return deleted
+                // FR-10: un error temporal (5xx, 408, 429...) NO restaura el carro: sigue esperando a borrarse.
+                // Se regresa el error para que quede su código y se reintente en la siguiente vuelta.
+                if (!deleted.error.isPermanentRejection()) return deleted
                 // La API no lo dejó borrar (ej. tiene historial): se restaura en la lista con el mensaje
                 local.upsert(
                     entity.copy(
@@ -162,24 +195,37 @@ class VehicleSyncer(
 
     /**
      * Otro celular cambió este vehículo DESPUÉS que este: se descarta el cambio local (también la foto
-     * pendiente) y la siguiente actualización trae la versión del servidor. Se deja el aviso en el vehículo.
+     * pendiente) y se pide al servidor su versión para no seguir mostrando lo descartado (FR-12). El aviso
+     * queda en el vehículo (con código, para que la pantalla lo muestre) hasta la siguiente actualización.
      */
-    private suspend fun keepServerVersion(entity: VehicleEntity): AppResult<Unit> {
+    private suspend fun keepServerVersion(entity: VehicleEntity, serverId: String): AppResult<Unit> {
         entity.localPhotoPath?.let { local.deletePhoto(it) }
-        local.upsert(
-            entity.copy(
-                syncState = SyncState.SYNCED,
-                localPhotoPath = null,
-                localPhotoMime = null,
-                photoPendingUpload = false,
-                photoPendingDelete = false,
-                lastSyncErrorCode = null,
-                lastSyncErrorMessage = NEWER_CHANGE_MESSAGE,
-            ),
+        val discarded = entity.copy(
+            syncState = SyncState.SYNCED,
+            localPhotoPath = null,
+            localPhotoMime = null,
+            photoPendingUpload = false,
+            photoPendingDelete = false,
+            lastSyncErrorCode = NEWER_CHANGE_NOTICE_CODE,
+            lastSyncErrorMessage = NEWER_CHANGE_MESSAGE,
         )
+        // Sin red (o si falla) se queda lo local con el aviso; la siguiente actualización trae la del servidor
+        val server = (safeApiCall { api.get(serverId) } as? AppResult.Success)?.data
+        local.upsert(if (server != null) discarded.withServerData(server) else discarded)
         AppLog.i("Vehiculos", "Cambio descartado: otro celular guardó uno más reciente")
         return AppResult.Success(Unit)
     }
+
+    /** Todos los datos del vehículo como los tiene el servidor, conservando su id local y el aviso. */
+    private fun VehicleEntity.withServerData(dto: CarroDto) = dto.toEntity().copy(
+        localId = localId,
+        lastSyncErrorCode = lastSyncErrorCode,
+        lastSyncErrorMessage = lastSyncErrorMessage,
+    )
+
+    /** El usuario cambió algo (datos, foto o lo borró) desde que se leyó [sent] para mandarlo. */
+    private fun VehicleEntity.changedSince(sent: VehicleEntity): Boolean =
+        copy(lastSyncErrorCode = sent.lastSyncErrorCode, lastSyncErrorMessage = sent.lastSyncErrorMessage) != sent
 
     private fun AppError.isNewerChangeOnServer(): Boolean =
         this is AppError.Server && code == 409 && problemCode == NEWER_CHANGE_CODE
@@ -205,6 +251,12 @@ internal const val NEWER_CHANGE_CODE = ProblemCodes.NEWER_CHANGE
 
 /** Los vehículos creados en el teléfono se guardan como "loc-<uuid>" (ver OfflineFirstVehicleRepository). */
 private const val LOCAL_ID_PREFIX = "loc-"
+
+/**
+ * Código que se guarda con el aviso de [NEWER_CHANGE_MESSAGE]: la pantalla solo muestra el mensaje si hay
+ * código (antes se guardaba null y el aviso nunca se veía). El vehículo queda SYNCED: no es un rechazo.
+ */
+internal const val NEWER_CHANGE_NOTICE_CODE = 409
 
 /** Lo que ve el usuario en el vehículo hasta la siguiente actualización. */
 internal const val NEWER_CHANGE_MESSAGE = "Otro celular guardó un cambio más reciente de este vehículo; se conservó ese."

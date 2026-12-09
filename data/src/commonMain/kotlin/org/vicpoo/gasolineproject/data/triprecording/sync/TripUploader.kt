@@ -107,6 +107,7 @@ internal class TripUploader(
                 store.updateTrip(trip.localId) { entity ->
                     entity.copy(
                         serverId = result.data.viajeId,
+                        unknownFailures = 0,
                         closedOnServer = closed,
                         // Con /sincronizar las pausas ya viajaron junto con el viaje
                         pauses = if (completeOffline && closed) entity.pauses.map { it.copy(startSent = true, endSent = true) } else entity.pauses,
@@ -181,7 +182,7 @@ internal class TripUploader(
         }
         return when (result) {
             is AppResult.Success -> {
-                store.updateTrip(trip.localId) { it.copy(closedOnServer = true, syncErrorMessage = null, syncErrorCode = null) }
+                store.updateTrip(trip.localId) { it.copy(closedOnServer = true, unknownFailures = 0, syncErrorMessage = null, syncErrorCode = null) }
                 Step.Done
             }
             // FR-01: si se perdió la respuesta, el reintento del MISMO cierre ya responde 200 (la API es idempotente).
@@ -193,8 +194,7 @@ internal class TripUploader(
                     log?.record(STEP_FINISH, SyncLogResult.OK, alreadyClosedMessage(state))
                     Step.Done
                 }
-                // Chocó con otra petición al mismo tiempo: se reintenta en la siguiente vuelta
-                !result.error.isPermanentRejection() && !result.error.stopsSync() -> Step.Deferred(result.error)
+                // Temporal (5xx, 429, MODIFICADO_POR_OTRO), desconocido o definitivo: ver handleTripFailure
                 else -> handleTripFailure(trip.localId, result.error)
             }
         }
@@ -232,8 +232,17 @@ internal class TripUploader(
         }
     }
 
+    /**
+     * - Sin red o sesión terminada: se detiene todo.
+     * - FR-30: error del servidor (5xx, 408, 429): es temporal, se reintenta sin marcar el viaje (antes quedaba
+     *   como rechazado y sus recargas decían "el viaje no se pudo registrar" por un simple 503).
+     * - Error desconocido: se reintenta con tope ([noteUnknownFailure]).
+     * - Rechazo definitivo (4xx): queda el mensaje en el viaje y espera al usuario.
+     */
     private suspend fun handleTripFailure(localId: String, error: AppError): Step {
         if (error.stopsSync()) return Step.Stop(error)
+        if (error is AppError.Unknown) return store.noteUnknownFailure(localId, error)
+        if (!error.isPermanentRejection()) return Step.Deferred(error)
         store.updateTrip(localId) { it.copy(syncErrorMessage = error.messageOrDefault(), syncErrorCode = error.httpCode()) }
         return Step.Rejected
     }

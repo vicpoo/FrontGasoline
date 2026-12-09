@@ -65,6 +65,7 @@ data class CarroRequestDto(
 /** Fuente remota de vehículos (CarrosController). */
 interface VehicleApi {
     suspend fun getAll(companyId: String?): List<CarroDto>
+    suspend fun get(id: String): CarroDto
     suspend fun create(request: CarroRequestDto): CarroDto
     suspend fun update(id: String, request: CarroRequestDto): CarroDto
     suspend fun delete(id: String)
@@ -95,6 +96,8 @@ class KtorVehicleApi(private val client: HttpClient) : VehicleApi {
             page++
         }
     }
+
+    override suspend fun get(id: String): CarroDto = client.get(ApiRoutes.vehicle(id)).body()
 
     override suspend fun create(request: CarroRequestDto): CarroDto =
         client.post(ApiRoutes.VEHICLES) {

@@ -10,6 +10,7 @@ import org.vicpoo.gasolineproject.domain.common.serverMessage
 import org.vicpoo.gasolineproject.domain.common.AppScope
 import org.vicpoo.gasolineproject.data.network.ProblemCodes
 import org.vicpoo.gasolineproject.data.network.hasProblemCode
+import org.vicpoo.gasolineproject.data.network.isPermanentRejection
 import org.vicpoo.gasolineproject.data.network.asUuidOrNull
 import org.vicpoo.gasolineproject.data.network.safeApiCall
 import org.vicpoo.gasolineproject.domain.sync.BackgroundSyncScheduler
@@ -61,15 +62,35 @@ internal class FuelLoadUploader(
         val result = safeApiCall { api.createFuelLoad(form) }
         return when (result) {
             is AppResult.Success -> {
-                store.updateFuel(entity.localId) {
-                    it.copy(
-                        serverId = result.data.cargaCombustibleId,
-                        receiptUrl = result.data.fotoComprobanteUrl,
-                        receiptChanged = false,
-                        state = FuelSyncState.SYNCED,
-                        syncErrorMessage = null,
-                        syncErrorCode = null,
-                    )
+                val serverId = result.data.cargaCombustibleId
+                val saved = store.updateFuel(entity.localId) {
+                    if (it.sameContentAs(entity)) {
+                        it.copy(
+                            serverId = serverId,
+                            receiptUrl = result.data.fotoComprobanteUrl,
+                            receiptChanged = false,
+                            state = FuelSyncState.SYNCED,
+                            syncErrorMessage = null,
+                            syncErrorCode = null,
+                        )
+                    } else {
+                        // FR-11: el usuario la corrigió (o la borró) mientras se mandaba: se liga a la carga creada
+                        // y el cambio nuevo se manda en la siguiente vuelta, con la foto si la cambió
+                        it.copy(
+                            serverId = serverId,
+                            receiptUrl = result.data.fotoComprobanteUrl,
+                            receiptChanged = it.receiptPath != entity.receiptPath,
+                            state = if (it.state == FuelSyncState.PENDING_DELETE) FuelSyncState.PENDING_DELETE else FuelSyncState.PENDING_UPDATE,
+                            syncErrorMessage = null,
+                            syncErrorCode = null,
+                        )
+                    }
+                }
+                if (saved == null) {
+                    // La borraron del teléfono mientras se creaba: ya existe en la API, así que se borra allá también
+                    store.update { snapshot ->
+                        snapshot.copy(fuel = snapshot.fuel + entity.copy(serverId = serverId, state = FuelSyncState.PENDING_DELETE))
+                    }
                 }
                 Step.Done
             }
@@ -83,13 +104,23 @@ internal class FuelLoadUploader(
         return when (val result = safeApiCall { api.updateFuelLoad(serverId, form) }) {
             is AppResult.Success -> {
                 store.updateFuel(entity.localId) {
-                    it.copy(
-                        receiptUrl = result.data.fotoComprobanteUrl ?: it.receiptUrl,
-                        receiptChanged = false,
-                        state = FuelSyncState.SYNCED,
-                        syncErrorMessage = null,
-                        syncErrorCode = null,
-                    )
+                    if (it.sameContentAs(entity)) {
+                        it.copy(
+                            receiptUrl = result.data.fotoComprobanteUrl ?: it.receiptUrl,
+                            receiptChanged = false,
+                            state = FuelSyncState.SYNCED,
+                            syncErrorMessage = null,
+                            syncErrorCode = null,
+                        )
+                    } else {
+                        // FR-11: llegó otra corrección (o un borrado) mientras se mandaba esta: sigue pendiente
+                        it.copy(
+                            receiptUrl = result.data.fotoComprobanteUrl ?: it.receiptUrl,
+                            receiptChanged = it.receiptChanged && it.receiptPath != entity.receiptPath,
+                            syncErrorMessage = null,
+                            syncErrorCode = null,
+                        )
+                    }
                 }
                 Step.Done
             }
@@ -104,6 +135,9 @@ internal class FuelLoadUploader(
             // 404 = ya no existe en la API: igual se borra en el teléfono
             if (result is AppResult.Failure && result.error != AppError.NotFound) {
                 if (result.error.stopsSync()) return Step.Stop(result.error)
+                // FR-10: un error temporal (5xx, 408, 429, 409 MODIFICADO_POR_OTRO) NO la restaura: sigue
+                // esperando a borrarse y se reintenta en la siguiente vuelta
+                if (!result.error.isPermanentRejection()) return Step.Deferred(result.error)
                 // La API no lo dejó borrar: vuelve a aparecer en la lista con el mensaje
                 store.updateFuel(entity.localId) {
                     it.copy(
@@ -119,6 +153,10 @@ internal class FuelLoadUploader(
         store.deleteFile(entity.receiptPath)
         return Step.Done
     }
+
+    /** Los mismos datos que se leyeron para mandarla (sin contar el estado de la sincronización). */
+    private fun FuelEntity.sameContentAs(sent: FuelEntity): Boolean =
+        copy(state = sent.state, syncErrorMessage = sent.syncErrorMessage, syncErrorCode = sent.syncErrorCode) == sent
 
     private suspend fun receiptOf(entity: FuelEntity): ReceiptUpload? {
         val path = entity.receiptPath ?: return null

@@ -86,6 +86,12 @@ data class TripEntity(
     val pointsSent: Int = 0,
     /** Puntos que la API rechazó de forma definitiva (400): se saltan para no reintentarlos siempre. */
     val pointsDiscarded: Int = 0,
+    /**
+     * FR-30: veces seguidas que un envío del viaje falló con un error que no es de red ni del servidor (una
+     * respuesta que no se pudo leer, un dato que no se pudo armar...). Al llegar al tope el viaje pasa a
+     * "requiere atención" en lugar de reintentarse para siempre. Se reinicia al enviar bien o al reintentar.
+     */
+    val unknownFailures: Int = 0,
     val syncErrorMessage: String? = null,
     /** Código HTTP del último rechazo (4xx = definitivo, no se reintenta solo). */
     val syncErrorCode: Int? = null,

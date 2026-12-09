@@ -1,6 +1,7 @@
 package org.vicpoo.gasolineproject.data.triprecording.sync
 
 import io.ktor.client.engine.mock.toByteArray
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -730,5 +731,121 @@ class TripRecordingSyncerTest {
         assertEquals(2, rejected.size, rejected.toString())
         assertTrue(rejected.all { it.message?.contains("El viaje ya no está en curso.") == true })
         assertTrue(store.current().trips.isEmpty())
+    }
+
+    // ---------------- Recargas: FR-10 y FR-11 ----------------
+
+    private val seededFuelId = "7c1d0e5a-2b3f-4a6c-9d8e-0f1a2b3c4d5e"
+
+    @Test
+    fun recargaPorBorrarConError503_noReaparece_ySeReintenta() = runTest {
+        seed(trip(running = true).copy(serverId = "v-1"))
+        seedPendingFuel()
+        store.updateFuel(seededFuelId) { it.copy(serverId = "c-1", state = FuelSyncState.PENDING_DELETE) }
+        var serverDown = true
+        api.handler = {
+            if (serverDown) respondProblem(HttpStatusCode.ServiceUnavailable, "Mantenimiento", "REINTENTAR") else respondJson("{}")
+        }
+
+        syncer.sync()
+
+        val pending = store.current().fuel.single()
+        assertEquals(FuelSyncState.PENDING_DELETE, pending.state, "Un error temporal no la restaura")
+        assertNull(pending.syncErrorCode)
+
+        serverDown = false
+        syncer.sync()
+
+        assertTrue(store.current().fuel.isEmpty())
+    }
+
+    @Test
+    fun recargaCorregidaMientrasSeCreaba_laCorreccionNoSePierde() = runTest {
+        seed(trip(running = true).copy(serverId = "v-1"))
+        seedPendingFuel()
+        api.handler = { request ->
+            if (request.method == HttpMethod.Post) {
+                // El operador corrige los litros justo mientras viaja la recarga
+                store.updateFuel(seededFuelId) { it.copy(liters = 12.0) }
+                respondJson(fuelCreated, HttpStatusCode.Created)
+            } else {
+                respondJson(fuelCreated)
+            }
+        }
+
+        syncer.sync()
+
+        val afterCreate = store.current().fuel.single()
+        assertEquals(12.0, afterCreate.liters)
+        assertEquals(seededFuelId, afterCreate.serverId)
+        assertEquals(FuelSyncState.PENDING_UPDATE, afterCreate.state)
+
+        syncer.sync()
+
+        assertEquals(listOf("POST cargas-combustible", "PUT cargas-combustible/$seededFuelId"), api.requests)
+        assertEquals(FuelSyncState.SYNCED, store.current().fuel.single().state)
+    }
+
+    // ---------------- FR-30: errores temporales y desconocidos del viaje ----------------
+
+    @Test
+    fun viajeCon503_noQuedaComoRechazado_niBloqueaSusRecargas() = runTest {
+        seed(trip(running = false))
+        seedPendingFuel()
+        api.handler = { respondProblem(HttpStatusCode.ServiceUnavailable, "Mantenimiento") }
+
+        syncer.sync()
+
+        val saved = assertNotNull(savedTrip())
+        assertNull(saved.syncErrorMessage, "Un 503 es temporal, no un rechazo")
+        assertNull(saved.syncErrorCode)
+        assertNull(store.current().fuel.single().syncErrorMessage, "La recarga no dice que el viaje falló")
+
+        syncer.sync()
+        assertEquals(2, api.requests.size, "Se vuelve a intentar en cada sincronización")
+    }
+
+    @Test
+    fun respuestaIlegible_seReintentaConTope_yLuegoRequiereAtencion() = runTest {
+        seed(trip(running = false))
+        // 200 con un cuerpo que no se puede leer: AppError.Unknown
+        api.handler = { respondJson("esto no es json") }
+
+        repeat(MAX_UNKNOWN_FAILURES - 1) { syncer.sync() }
+
+        val beforeLimit = assertNotNull(savedTrip())
+        assertNull(beforeLimit.syncErrorMessage, "Antes del tope sigue reintentándose sin aviso")
+        assertEquals(MAX_UNKNOWN_FAILURES - 1, beforeLimit.unknownFailures)
+
+        syncer.sync()
+
+        val blocked = assertNotNull(savedTrip())
+        assertEquals(SyncRejection.LOCAL_INVALID, blocked.syncErrorCode)
+        assertEquals(UNKNOWN_FAILURE_MESSAGE, blocked.syncErrorMessage)
+
+        syncer.sync()
+        assertEquals(MAX_UNKNOWN_FAILURES, api.requests.size, "Ya no se reintenta solo")
+    }
+
+    @Test
+    fun envioCorrectoDespuesDeErroresDesconocidos_reiniciaElContador() = runTest {
+        seed(trip(running = false))
+        var broken = true
+        api.handler = {
+            if (broken) respondJson("esto no es json") else respondJson("""{"viajeId":"v-1","estado":"finalizado"}""")
+        }
+
+        repeat(2) { syncer.sync() }
+        assertEquals(2, assertNotNull(savedTrip()).unknownFailures)
+
+        broken = false
+        syncer.sync()
+
+        val saved = savedTrip()
+        // O ya se limpió del teléfono o quedó sincronizado sin contador
+        if (saved != null) {
+            assertEquals(0, saved.unknownFailures)
+            assertNull(saved.syncErrorMessage)
+        }
     }
 }

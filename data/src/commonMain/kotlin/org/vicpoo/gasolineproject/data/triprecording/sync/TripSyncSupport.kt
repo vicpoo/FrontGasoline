@@ -60,6 +60,37 @@ internal fun AppError.messageOrDefault(): String = serverMessage() ?: DEFAULT_RE
 internal fun TripEntity.isBlocked(): Boolean =
     syncErrorMessage != null && SyncRejection.isPermanent(syncErrorCode)
 
+/** FR-30: errores desconocidos seguidos antes de pasar el viaje a "requiere atención". */
+internal const val MAX_UNKNOWN_FAILURES = 5
+
+internal const val UNKNOWN_FAILURE_MESSAGE =
+    "No se pudo enviar después de varios intentos (error de la app, no de la señal). Toca Reintentar o descarta el viaje."
+
+/**
+ * FR-30: un error que no es de red ni del servidor ([AppError.Unknown]) se reintenta, pero solo
+ * [MAX_UNKNOWN_FAILURES] veces seguidas; después el viaje queda bloqueado ("requiere atención") hasta que el
+ * usuario toque Reintentar o lo descarte en "Envíos pendientes".
+ */
+internal suspend fun TripRecordingLocalStore.noteUnknownFailure(localId: String, error: AppError): Step {
+    val updated = updateTrip(localId) { trip ->
+        val failures = trip.unknownFailures + 1
+        if (failures < MAX_UNKNOWN_FAILURES) {
+            trip.copy(unknownFailures = failures)
+        } else {
+            trip.copy(unknownFailures = failures, syncErrorMessage = UNKNOWN_FAILURE_MESSAGE, syncErrorCode = SyncRejection.LOCAL_INVALID)
+        }
+    }
+    return if (updated?.isBlocked() == true) Step.Rejected else Step.Deferred(error)
+}
+
+/** FR-30: un envío que salió bien reinicia el contador y quita el aviso de errores desconocidos, si lo había. */
+internal fun TripEntity.clearUnknownFailures(): TripEntity =
+    if (syncErrorMessage == UNKNOWN_FAILURE_MESSAGE) {
+        copy(unknownFailures = 0, syncErrorMessage = null, syncErrorCode = null)
+    } else {
+        copy(unknownFailures = 0)
+    }
+
 // ---------------- Mapeos a los contratos de la API ----------------
 
 internal fun TrackPointEntity.toRequest() = PuntoRutaRequestDto(

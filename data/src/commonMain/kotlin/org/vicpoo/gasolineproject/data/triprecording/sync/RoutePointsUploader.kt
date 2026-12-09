@@ -67,12 +67,14 @@ internal class RoutePointsUploader(
         while (true) {
             val batch = store.readPoints(trip.localId, from = sent, limit = POINTS_BATCH)
             if (batch.isEmpty()) return Step.Done
-            when (val outcome = sendPoints(serverId, batch)) {
+            when (val outcome = sendPoints(trip.localId, serverId, batch)) {
                 is BatchOutcome.Halt -> return outcome.step
                 is BatchOutcome.Sent -> {
                     sent += batch.size
                     val total = sent
-                    store.updateTrip(trip.localId) { it.copy(pointsSent = total, pointsDiscarded = it.pointsDiscarded + outcome.discarded) }
+                    store.updateTrip(trip.localId) {
+                        it.copy(pointsSent = total, pointsDiscarded = it.pointsDiscarded + outcome.discarded).clearUnknownFailures()
+                    }
                     logDiscarded(outcome)
                 }
             }
@@ -83,22 +85,24 @@ internal class RoutePointsUploader(
      * Manda [points]. Si la API rechaza el grupo con 400 y tiene más de un punto, lo parte en mitades
      * y manda cada una (los puntos que ya llegaron en un intento anterior la API los toma como duplicados).
      */
-    private suspend fun sendPoints(serverId: String, points: List<TrackPointEntity>): BatchOutcome {
+    private suspend fun sendPoints(localId: String, serverId: String, points: List<TrackPointEntity>): BatchOutcome {
         val result = safeApiCall { api.sendRoutePoints(serverId, points.map { it.toRequest() }) }
         if (result is AppResult.Success) {
             return BatchOutcome.Sent(discarded = result.data.fueraDeVentana, outOfWindow = result.data.fueraDeVentana)
         }
         val error = (result as AppResult.Failure).error
         if (error.stopsSync()) return BatchOutcome.Halt(Step.Stop(error))
+        // FR-30: un error desconocido (ej. una respuesta que no se pudo leer) se reintenta, pero con tope
+        if (error is AppError.Unknown) return BatchOutcome.Halt(store.noteUnknownFailure(localId, error))
         // Error temporal (ej. 503 con Retry-After cuando la API pierde un interbloqueo de SQL Server):
         // no se descarta nada y se reintenta en la próxima vuelta.
         if (!error.isPermanentRejection()) return BatchOutcome.Halt(Step.Deferred(error))
 
         if (error.httpCode() == HTTP_BAD_REQUEST && points.size > 1) {
             val half = points.size / 2
-            val first = sendPoints(serverId, points.subList(0, half))
+            val first = sendPoints(localId, serverId, points.subList(0, half))
             if (first is BatchOutcome.Halt) return first
-            val second = sendPoints(serverId, points.subList(half, points.size))
+            val second = sendPoints(localId, serverId, points.subList(half, points.size))
             if (second is BatchOutcome.Halt) return second
             first as BatchOutcome.Sent
             second as BatchOutcome.Sent
